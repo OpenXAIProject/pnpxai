@@ -1,0 +1,301 @@
+"""Integration tests: explainers checked against values that are known exactly.
+
+For a linear model ``f(x) = Wx + b`` the gradient of class ``t`` is the row
+``W[t]``, and the contribution of each input is ``W[t] * x``. For a ReLU
+network without biases, the output is homogeneous in the input, which ties
+LRP with a vanishing epsilon to gradient times input. These identities turn
+"it returns something" into "it returns the right thing".
+"""
+
+import pytest
+import torch
+
+from pnpxai.explainers import (
+    AttentionRollout,
+    Gradient,
+    GradientXInput,
+    IntegratedGradients,
+    KernelShap,
+    Lime,
+    LRPEpsilonGammaBox,
+    LRPEpsilonPlus,
+    LRPUniformEpsilon,
+    RAP,
+    SmoothGrad,
+    TransformerAttribution,
+    VarGrad,
+)
+from pnpxai.explainers.utils.baselines import (
+    InvertBaselineFunction,
+    MeanBaselineFunction,
+    ZeroBaselineFunction,
+)
+from pnpxai.explainers.utils.feature_masks import FeatureMaskFunction
+from tests.toy_models import SmallCNN, TinyViT, linear_classifier, quadrant_images
+
+SHAPE = (3, 8, 8)
+
+
+class Quadrants(FeatureMaskFunction):
+    """A fixed feature mask: the four quadrants of the image."""
+
+    def __call__(self, inputs):
+        batch, _, height, width = inputs.shape
+        mask = torch.zeros(height, width, dtype=torch.long)
+        mask[: height // 2, width // 2 :] = 1
+        mask[height // 2 :, : width // 2] = 2
+        mask[height // 2 :, width // 2 :] = 3
+        return mask.expand(batch, height, width).clone()
+
+
+@pytest.fixture
+def linear_model():
+    torch.manual_seed(0)
+    return linear_classifier(SHAPE).eval()
+
+
+@pytest.fixture
+def inputs():
+    return torch.randn(4, *SHAPE)
+
+
+@pytest.fixture
+def targets():
+    return torch.tensor([0, 1, 2, 1])
+
+
+@pytest.fixture
+def weights(linear_model, targets):
+    """The row of the weight matrix for each sample's target, in input shape."""
+    return linear_model[1].weight.detach()[targets].view(4, *SHAPE)
+
+
+class TestLinearModel:
+    def test_gradient_is_the_weight_row(self, linear_model, inputs, targets, weights):
+        attributions = Gradient(linear_model).attribute(inputs, targets)
+        assert torch.allclose(attributions, weights, atol=1e-7)
+
+    def test_gradient_times_input(self, linear_model, inputs, targets, weights):
+        attributions = GradientXInput(linear_model).attribute(inputs, targets)
+        assert torch.allclose(attributions, weights * inputs, atol=1e-7)
+
+    @pytest.mark.parametrize(
+        "baseline_fn",
+        [ZeroBaselineFunction(), MeanBaselineFunction(dim=1), InvertBaselineFunction()],
+        ids=["zeros", "mean", "invert"],
+    )
+    def test_integrated_gradients_is_exact_for_any_baseline(
+        self, linear_model, inputs, targets, weights, baseline_fn
+    ):
+        attributions = IntegratedGradients(linear_model, baseline_fn=baseline_fn).attribute(
+            inputs, targets
+        )
+        expected = weights * (inputs - baseline_fn(inputs))
+        assert torch.allclose(attributions.float(), expected, atol=1e-6)
+
+    def test_integrated_gradients_is_complete(self, linear_model, inputs, targets):
+        attributions = IntegratedGradients(linear_model).attribute(inputs, targets)
+        outputs = linear_model(inputs) - linear_model(torch.zeros_like(inputs))
+        difference = outputs[torch.arange(4), targets].detach()
+
+        assert torch.allclose(attributions.flatten(1).sum(1).float(), difference, atol=1e-5)
+
+    def test_smooth_grad_of_a_constant_gradient_is_that_gradient(
+        self, linear_model, inputs, targets, weights
+    ):
+        attributions = SmoothGrad(linear_model, noise_level=0.5).attribute(inputs, targets)
+        assert torch.allclose(attributions, weights, atol=1e-6)
+
+    @pytest.mark.xfail(
+        strict=True,
+        raises=AssertionError,
+        reason="Known defect: VarGrad subtracts the mean gradient instead of its square, "
+        "so it does not return the variance.",
+    )
+    def test_var_grad_of_a_constant_gradient_is_zero(self, linear_model, inputs, targets):
+        attributions = VarGrad(linear_model).attribute(inputs, targets)
+        assert torch.allclose(attributions, torch.zeros_like(attributions), atol=1e-6)
+
+    def test_kernel_shap_recovers_the_shapley_value_of_each_segment(
+        self, linear_model, inputs, targets, weights
+    ):
+        # The model is linear in the segment mask, so the regression is exact:
+        # each segment's value is the sum of its pixels' contributions.
+        attributions = KernelShap(linear_model, feature_mask_fn=Quadrants()).attribute(
+            inputs, targets
+        )
+        mask = Quadrants()(inputs)
+        contributions = weights * inputs
+
+        for sample in range(4):
+            for segment in range(4):
+                selected = mask[sample] == segment
+                shapley_value = contributions[sample][:, selected].sum()
+                assert torch.allclose(
+                    attributions[sample][:, selected],
+                    shapley_value.expand(3, int(selected.sum())),
+                    atol=1e-4,
+                )
+
+    @pytest.mark.parametrize("explainer_type", [KernelShap, Lime], ids=["KernelShap", "Lime"])
+    def test_segment_explainers_give_one_value_per_segment(
+        self, explainer_type, linear_model, inputs, targets
+    ):
+        attributions = explainer_type(linear_model, feature_mask_fn=Quadrants()).attribute(
+            inputs, targets
+        )
+        mask = Quadrants()(inputs)
+
+        for sample in range(4):
+            for segment in range(4):
+                values = attributions[sample][:, mask[sample] == segment]
+                assert torch.allclose(values, values[0, 0].expand_as(values), atol=1e-6)
+
+
+class TestBiasFreeReluNetwork:
+    @pytest.fixture
+    def model(self):
+        torch.manual_seed(0)
+        return SmallCNN(bias=False).eval()
+
+    @pytest.fixture
+    def images(self):
+        return quadrant_images(4)
+
+    @pytest.fixture
+    def predictions(self, model, images):
+        return model(images).argmax(-1)
+
+    def test_lrp_with_a_vanishing_epsilon_is_normalized_gradient_times_input(
+        self, model, images, predictions
+    ):
+        outputs = model(images)[torch.arange(4), predictions].detach()
+        expected = GradientXInput(model).attribute(images, predictions).detach() / outputs.view(
+            4, 1, 1, 1
+        )
+
+        attributions = LRPUniformEpsilon(model, epsilon=1e-9).attribute(images, predictions)
+
+        assert torch.allclose(attributions, expected, atol=1e-5)
+
+    @pytest.mark.parametrize(
+        "explainer_type, kwargs",
+        [
+            (LRPUniformEpsilon, {"epsilon": 1e-9}),
+            (LRPEpsilonPlus, {}),
+            (LRPEpsilonGammaBox, {}),
+        ],
+        ids=["LRPUniformEpsilon", "LRPEpsilonPlus", "LRPEpsilonGammaBox"],
+    )
+    def test_lrp_conserves_the_unit_relevance_it_starts_from(
+        self, explainer_type, kwargs, model, images, predictions
+    ):
+        attributions = explainer_type(model, **kwargs).attribute(images, predictions)
+        assert torch.allclose(attributions.flatten(1).sum(1), torch.ones(4), atol=1e-3)
+
+    def test_a_larger_epsilon_absorbs_relevance(self, model, images, predictions):
+        absorbed = LRPUniformEpsilon(model, epsilon=1.0).attribute(images, predictions)
+        assert (absorbed.flatten(1).sum(1).abs() < 1.0).all()
+
+    @pytest.mark.xfail(
+        strict=True,
+        raises=TypeError,
+        reason="Known defect: RAP multiplies by the bias of the classification head "
+        "without checking that the layer has one.",
+    )
+    def test_rap_supports_a_head_without_bias(self, model, images, predictions):
+        assert RAP(model).attribute(images, predictions).shape == images.shape
+
+
+class TestIntegratedGradientsOnCNN:
+    @pytest.fixture
+    def model(self):
+        torch.manual_seed(0)
+        return SmallCNN().eval()
+
+    def completeness_error(self, model, n_steps):
+        images = quadrant_images(4)
+        targets = model(images).argmax(-1)
+        attributions = IntegratedGradients(model, n_steps=n_steps).attribute(images, targets)
+        outputs = model(images) - model(torch.zeros_like(images))
+        difference = outputs[torch.arange(4), targets].detach()
+        return (attributions.flatten(1).sum(1).float() - difference).abs().max().item()
+
+    def test_attributions_sum_to_the_output_difference(self, model):
+        assert self.completeness_error(model, n_steps=100) < 5e-3
+
+    def test_more_steps_reduce_the_integration_error(self, model):
+        assert self.completeness_error(model, n_steps=300) < self.completeness_error(
+            model, n_steps=10
+        )
+
+
+class TestAttentionExplainers:
+    """Run on an ``nn.MultiheadAttention`` model, the kind torchvision's ViT uses."""
+
+    @pytest.fixture
+    def model(self):
+        torch.manual_seed(0)
+        return TinyViT().eval()
+
+    @pytest.fixture
+    def images(self):
+        return quadrant_images(4)
+
+    @pytest.mark.parametrize(
+        "explainer_type", [AttentionRollout, TransformerAttribution], ids=lambda e: e.__name__
+    )
+    def test_returns_one_map_per_image_at_input_resolution(self, explainer_type, model, images):
+        targets = model(images).argmax(-1)
+        attributions = explainer_type(model, discard_ratio=0.0).attribute(images, targets)
+
+        assert attributions.shape == (4, 1, 16, 16)
+        assert attributions.isfinite().all() and attributions.abs().sum() > 0
+
+    def test_rollout_is_positive_when_no_attention_is_discarded(self, model, images):
+        targets = model(images).argmax(-1)
+        attributions = AttentionRollout(model, discard_ratio=0.0).attribute(images, targets)
+        assert (attributions > 0).all()
+
+    def test_discarding_low_attention_makes_the_map_sparser(self, model, images):
+        targets = model(images).argmax(-1)
+        full = AttentionRollout(model, discard_ratio=0.0).attribute(images, targets)
+        sparse = AttentionRollout(model, discard_ratio=0.9).attribute(images, targets)
+
+        assert (sparse == 0).sum() > (full == 0).sum()
+
+    def test_rollout_does_not_depend_on_the_target(self, model, images):
+        explainer = AttentionRollout(model, discard_ratio=0.0)
+        for_class_0 = explainer.attribute(images, torch.zeros(4, dtype=torch.long))
+        for_class_1 = explainer.attribute(images, torch.ones(4, dtype=torch.long))
+
+        assert torch.equal(for_class_0, for_class_1)
+
+    def test_transformer_attribution_depends_on_the_target(self, model, images):
+        explainer = TransformerAttribution(model, discard_ratio=0.0)
+        for_class_0 = explainer.attribute(images, torch.zeros(4, dtype=torch.long))
+        for_class_1 = explainer.attribute(images, torch.ones(4, dtype=torch.long))
+
+        assert not torch.allclose(for_class_0, for_class_1)
+
+    @pytest.mark.parametrize(
+        "explainer_type",
+        [AttentionRollout, TransformerAttribution, LRPUniformEpsilon],
+        ids=lambda e: e.__name__,
+    )
+    @pytest.mark.xfail(
+        strict=True,
+        raises=TypeError,
+        reason="Known defect: the converter for timm attention modules is configured with "
+        "config_selector=True, a bool, where a function is called.",
+    )
+    def test_supports_timm_vision_transformers(self, explainer_type, images):
+        timm_vit = pytest.importorskip("timm.models.vision_transformer")
+        torch.manual_seed(0)
+        model = timm_vit.VisionTransformer(
+            img_size=16, patch_size=4, embed_dim=16, depth=2, num_heads=2, num_classes=3
+        ).eval()
+
+        attributions = explainer_type(model).attribute(images, model(images).argmax(-1))
+
+        assert attributions.shape[0] == 4 and attributions.isfinite().all()
