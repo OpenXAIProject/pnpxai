@@ -12,7 +12,7 @@ from torch import nn
 from pnpxai import XaiRecommender, detect_model_architecture
 from pnpxai.core.detector.types import Attention, Convolution, Embedding, Linear, LSTM
 from pnpxai.core.modality import ImageModality, TextModality, TimeSeriesModality
-from pnpxai.explainers import Explainer, RAP, UCAG
+from pnpxai.explainers import Explainer, UCAG
 from tests.toy_models import (
     SmallCNN,
     TinyTextNet,
@@ -125,22 +125,7 @@ def test_every_explainer_recommended_for_a_cnn_explains_it(explainer_type):
 
 
 @pytest.mark.parametrize(
-    "explainer_type",
-    [
-        pytest.param(
-            explainer,
-            id=explainer.__name__,
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=KeyError,
-                reason="Known defect: RAP is recommended for every model with linear or "
-                "convolution layers, but has no rule for some operations (here Tensor.mean).",
-            )
-            if explainer is RAP
-            else (),
-        )
-        for explainer in recommended_for(TinyViT())
-    ],
+    "explainer_type", recommended_for(TinyViT()), ids=lambda explainer: explainer.__name__
 )
 def test_every_explainer_recommended_for_an_attention_model_explains_it(explainer_type):
     torch.manual_seed(0)

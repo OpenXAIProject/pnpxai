@@ -95,17 +95,24 @@ class RelativeAttributePropagation():
             self._relprops[node.name][tail.name] = rel
         return stack
 
-    def _get_node_rule(self, node: fx.Node) -> Optional[rules.RelProp]:
-        rule = None
-        if node.op == 'placeholder':
-            rule = rules.RelProp()
-        elif node.op == 'get_attr' or node.op == 'call_module':
-            target = self._fetch_attr(node.target)
-            rule = SUPPORTED_OPS[node.op][type(target)](target)
-        elif node.op == 'call_function' or node.op == 'call_method':
-            rule = SUPPORTED_OPS[node.op][node.target]()
+    def _get_node_rule(self, node: fx.Node) -> rules.RelProp:
+        if node.op == 'placeholder' or node.op == 'get_attr':
+            return rules.RelProp()
 
-        return rule
+        if node.op == 'call_module':
+            target = self._fetch_attr(node.target)
+            operation, rule_args = type(target), (target,)
+        else:  # call_function or call_method
+            operation, rule_args = node.target, ()
+
+        rule_type = SUPPORTED_OPS[node.op].get(operation)
+        if rule_type is None:
+            operation_name = getattr(operation, '__name__', operation)
+            raise NotImplementedError(
+                f"RAP has no propagation rule for the operation '{operation_name}' "
+                f"(node '{node.name}' of the traced model)."
+            )
+        return rule_type(*rule_args)
 
     def _all_have_grad(self, args) -> bool:
         return all([
@@ -140,19 +147,7 @@ class RelativeAttributePropagation():
         elif len(rel) == 1:
             rel = rel[0]
 
-        rule = None
-        if node.op == 'placeholder' or node.op == 'get_attr':
-            rule = rules.RelProp()
-        elif node.op == 'call_module':
-            target = self._fetch_attr(node.target)
-            rule = SUPPORTED_OPS[node.op][type(target)](target)
-        elif node.op == 'call_function' or node.op == 'call_method':
-            rule = SUPPORTED_OPS[node.op][node.target]()
-
-        if rule is None:
-            raise NotImplementedError(
-                f"RelProp rule for node {node.name} is not implemented"
-            )
+        rule = self._get_node_rule(node)
         rel = rule.relprop(rel, inputs, outputs, args, kwargs)
 
         return rel

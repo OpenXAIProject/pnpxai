@@ -235,6 +235,75 @@ class TestBiasFreeReluNetwork:
         assert RAP(model).attribute(images, predictions).shape == images.shape
 
 
+class TestRAPOperations:
+    """RAP propagates relevance through the traced graph of the model, one
+    operation at a time.
+    """
+
+    ROWS, COLUMNS, N_CLASSES = 4, 6, 3
+
+    class TransposedThenFlattened(nn.Module):
+        def __init__(self, n_features, n_classes):
+            super().__init__()
+            self.fc = nn.Linear(n_features, n_classes)
+
+        def forward(self, x):
+            return self.fc(x.transpose(1, 2).flatten(1))
+
+    class Flattened(nn.Module):
+        def __init__(self, n_features, n_classes):
+            super().__init__()
+            self.fc = nn.Linear(n_features, n_classes)
+
+        def forward(self, x):
+            return self.fc(x.flatten(1))
+
+    class WithTanh(nn.Module):
+        def __init__(self, n_features, n_classes, as_module):
+            super().__init__()
+            self.activation = nn.Tanh() if as_module else torch.tanh
+            self.fc = nn.Linear(n_features, n_classes)
+
+        def forward(self, x):
+            return self.fc(self.activation(x).flatten(1))
+
+    @pytest.fixture
+    def inputs(self):
+        return torch.randn(5, self.ROWS, self.COLUMNS)
+
+    def test_relevance_follows_a_transpose(self, inputs):
+        # Two models that compute the same function: one transposes its input,
+        # the other has the columns of its weight reordered instead.
+        n_features = self.ROWS * self.COLUMNS
+        transposing = self.TransposedThenFlattened(n_features, self.N_CLASSES).eval()
+        plain = self.Flattened(n_features, self.N_CLASSES).eval()
+        with torch.no_grad():
+            plain.fc.bias.copy_(transposing.fc.bias)
+            plain.fc.weight.copy_(
+                transposing.fc.weight.view(self.N_CLASSES, self.COLUMNS, self.ROWS)
+                .transpose(1, 2)
+                .reshape(self.N_CLASSES, n_features)
+            )
+        targets = plain(inputs).argmax(-1)
+        assert torch.allclose(transposing(inputs), plain(inputs), atol=1e-6)
+
+        attributions = RAP(transposing).attribute(inputs, targets)
+
+        assert torch.allclose(attributions, RAP(plain).attribute(inputs, targets), atol=1e-5)
+        assert attributions.abs().sum() > 0
+
+    @pytest.mark.parametrize(
+        "as_module, operation", [(False, "tanh"), (True, "Tanh")], ids=["function", "module"]
+    )
+    def test_an_operation_without_a_rule_is_named(self, inputs, as_module, operation):
+        model = self.WithTanh(self.ROWS * self.COLUMNS, self.N_CLASSES, as_module).eval()
+        explainer = RAP(model)
+
+        with pytest.warns(UserWarning, match="could not propagate relevance"):
+            with pytest.raises(NotImplementedError, match=f"operation '{operation}'"):
+                explainer.attribute(inputs, model(inputs).argmax(-1))
+
+
 class TestIntegratedGradientsOnCNN:
     @pytest.fixture
     def model(self):
