@@ -35,49 +35,50 @@ def transform_attn_mask_of_transformers(in_args, in_kwargs, kept, out_module):
 
 # timm vit
 TIMM_VIT_ATTENTION = {
-    "out_module_type": nn.MultiheadAttention,
-    "args": {
-        "embed_dim": lambda in_module: in_module.head_dim * in_module.num_heads,
-        "num_heads": lambda in_module: in_module.num_heads,
-        "dropout": lambda in_module: in_module.attn_drop.p,
-        "bias": lambda in_module: (in_module.qkv.bias.count_nonzero() > 0).item(),
-        "add_bias_kv": False,
-        "add_zero_attn": False,
-        "kdim": None,
-        "vdim": None,
-        "batch_first": True,
-        "device": lambda in_module: next(in_module.parameters()).device,
-        "dtype": None,
-    },
-    "params": {
-        "in_proj_weight": "qkv.weight",
-        "out_proj.weight": "proj.weight",
-        "in_proj_bias": "qkv.bias",
-        "out_proj.bias": "proj.bias",
-    },
-    "forward": {
-        "args": lambda in_args: tuple(in_args[0] for _ in range(3)),
-        "kwargs": {
-            "key_padding_mask": None,
-            "need_weights": False,
-            "attn_mask": None,
-            "average_attn_weights": True,
-            "is_causal": False,
+    "out_modules": {
+        "_converted_self_attention": {
+            "out_module_type": nn.MultiheadAttention,
+            "args": {
+                "embed_dim": lambda in_module: in_module.head_dim * in_module.num_heads,
+                "num_heads": lambda in_module: in_module.num_heads,
+                "dropout": lambda in_module: in_module.attn_drop.p,
+                # A bias the input module does not have stays at zero.
+                "bias": True,
+                "add_bias_kv": False,
+                "add_zero_attn": False,
+                "kdim": None,
+                "vdim": None,
+                "batch_first": True,
+                "device": lambda in_module: next(in_module.parameters()).device,
+                "dtype": None,
+            },
+            "params": {
+                "in_proj_weight": "qkv.weight",
+                "out_proj.weight": "proj.weight",
+                "in_proj_bias": "qkv.bias",
+                "out_proj.bias": "proj.bias",
+            },
+            "forward": {
+                "args": lambda in_args, in_kwargs, kept, out_module: tuple(
+                    in_args[0] for _ in range(3)
+                ),
+                "kwargs": {
+                    "key_padding_mask": None,
+                    "need_weights": False,
+                    "attn_mask": None,
+                    "average_attn_weights": True,
+                    "is_causal": False,
+                },
+                "keep_outputs": True,
+            },
         },
-        "validations": [],
-        "warnings": [],
     },
-    "validations": [],
-    "warnings": [],
+    "output_selector": lambda kept: kept["outputs"]["_converted_self_attention"][0],
 }
 TIMM_VIT_ATTENTION_CONVERTER_FACTORY_CONFIG = {
     "in_module_type": timm.models.vision_transformer.Attention,
-    "config_selector": True,
-    "out_module_configs": {
-        True: {
-            "_converted_self_attention": TIMM_VIT_ATTENTION,
-        },
-    },
+    "config_selector": lambda in_module: True,
+    "out_module_configs": {True: TIMM_VIT_ATTENTION},
 }
 
 # transformers bert

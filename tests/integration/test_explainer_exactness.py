@@ -10,6 +10,7 @@ LRP with a vanishing epsilon to gradient times input. These identities turn
 import pytest
 import torch
 from torch import nn
+from zennit.composites import LayerMapComposite
 
 from pnpxai.explainers import (
     AttentionRollout,
@@ -26,6 +27,7 @@ from pnpxai.explainers import (
     TransformerAttribution,
     VarGrad,
 )
+from pnpxai.explainers.attentions.module_converters import default_attention_converters
 from pnpxai.explainers.utils.baselines import (
     InvertBaselineFunction,
     MeanBaselineFunction,
@@ -304,24 +306,60 @@ class TestAttentionExplainers:
 
         assert not torch.allclose(for_class_0, for_class_1)
 
+
+class TestTimmVisionTransformer:
+    """The attention modules of timm are converted into ``nn.MultiheadAttention``,
+    which the attention explainers and LRP know how to handle.
+    """
+
+    @pytest.fixture
+    def images(self):
+        return quadrant_images(4)
+
+    @staticmethod
+    def make_model(**kwargs):
+        timm_vit = pytest.importorskip("timm.models.vision_transformer")
+        torch.manual_seed(0)
+        model = timm_vit.VisionTransformer(
+            img_size=16, patch_size=4, embed_dim=16, depth=2, num_heads=2, num_classes=3, **kwargs
+        )
+        # timm starts every bias at zero. Move them, so that a lost bias shows.
+        with torch.no_grad():
+            for parameter in model.parameters():
+                parameter.add_(0.05 * torch.randn_like(parameter))
+        return model.eval()
+
+    @pytest.mark.parametrize("qkv_bias", [True, False])
+    def test_the_converted_attention_reproduces_the_model(self, images, qkv_bias):
+        model = self.make_model(qkv_bias=qkv_bias)
+        expected = model(images)
+        composite = LayerMapComposite(layer_map=[], canonizers=default_attention_converters)
+
+        with composite.context(model) as converted:
+            attention = converted.blocks[0].attn._converted_module["_converted_self_attention"]
+            outputs = converted(images)
+
+        assert isinstance(attention, nn.MultiheadAttention)
+        assert torch.allclose(outputs, expected, atol=1e-6)
+
+    def test_the_model_is_restored_after_the_conversion(self, images):
+        model = self.make_model()
+        expected = model(images)
+
+        AttentionRollout(model).attribute(images, expected.argmax(-1))
+
+        assert not hasattr(model.blocks[0].attn, "_converted_module")
+        assert torch.equal(model(images), expected)
+
     @pytest.mark.parametrize(
         "explainer_type",
         [AttentionRollout, TransformerAttribution, LRPUniformEpsilon],
         ids=lambda e: e.__name__,
     )
-    @pytest.mark.xfail(
-        strict=True,
-        raises=TypeError,
-        reason="Known defect: the converter for timm attention modules is configured with "
-        "config_selector=True, a bool, where a function is called.",
-    )
-    def test_supports_timm_vision_transformers(self, explainer_type, images):
-        timm_vit = pytest.importorskip("timm.models.vision_transformer")
-        torch.manual_seed(0)
-        model = timm_vit.VisionTransformer(
-            img_size=16, patch_size=4, embed_dim=16, depth=2, num_heads=2, num_classes=3
-        ).eval()
+    def test_explainers_support_the_model(self, explainer_type, images):
+        model = self.make_model()
 
         attributions = explainer_type(model).attribute(images, model(images).argmax(-1))
 
-        assert attributions.shape[0] == 4 and attributions.isfinite().all()
+        assert attributions.shape[0] == 4
+        assert attributions.isfinite().all() and attributions.abs().sum() > 0
