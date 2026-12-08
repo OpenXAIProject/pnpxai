@@ -25,6 +25,7 @@ NON_DISPLAYED_ATTRS = [
     "device",
     "n_classes",
     "zennit_composite",
+    "_zennit_composite",
 ]
 
 

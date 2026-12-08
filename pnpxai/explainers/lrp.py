@@ -61,8 +61,25 @@ class LRPBase(ZennitExplainer):
             additional_forward_arg_extractor,
             n_classes
         )
-        self.zennit_composite = zennit_composite
+        self._zennit_composite = zennit_composite
         self.layer = layer
+
+    @property
+    def zennit_composite(self) -> Optional[Composite]:
+        # A composite passed to the constructor is used as it is. The
+        # explainers below pass none and build theirs from their current
+        # parameters, so that a parameter changed with `set_kwargs` takes
+        # effect.
+        if self._zennit_composite is not None:
+            return self._zennit_composite
+        return self._build_composite()
+
+    @zennit_composite.setter
+    def zennit_composite(self, zennit_composite: Optional[Composite]) -> None:
+        self._zennit_composite = zennit_composite
+
+    def _build_composite(self) -> Optional[Composite]:
+        return None
 
     def _layer_explainer(self, model: Union[Module, fx.GraphModule]) -> LayerGradient:
         wrapped_model = captum_wrap_model_input(model)
@@ -182,16 +199,18 @@ class LRPUniformEpsilon(LRPBase):
         self.stabilizer = stabilizer
         self.zennit_canonizers = zennit_canonizers
 
-        zennit_composite = _get_uniform_epsilon_composite(
-            epsilon, stabilizer, zennit_canonizers)
         super().__init__(
             model,
-            zennit_composite,
+            None,
             forward_arg_extractor,
             additional_forward_arg_extractor,
             layer,
             n_classes
         )
+
+    def _build_composite(self) -> Composite:
+        return _get_uniform_epsilon_composite(
+            self.epsilon, self.stabilizer, self.zennit_canonizers)
 
     def get_tunables(self) -> Dict[str, Tuple[type, dict]]:
         """
@@ -247,16 +266,18 @@ class LRPEpsilonGammaBox(LRPBase):
         self.stabilizer = stabilizer
         self.zennit_canonizers = zennit_canonizers
 
-        zennit_composite = _get_epsilon_gamma_box_composite(
-            low, high, epsilon, gamma, stabilizer, zennit_canonizers)
         super().__init__(
             model,
-            zennit_composite,
+            None,
             forward_arg_extractor,
             additional_forward_arg_extractor,
             layer,
             n_classes
         )
+
+    def _build_composite(self) -> Composite:
+        return _get_epsilon_gamma_box_composite(
+            self.low, self.high, self.epsilon, self.gamma, self.stabilizer, self.zennit_canonizers)
 
     def get_tunables(self) -> Dict[str, Tuple[type, dict]]:
         """
@@ -306,16 +327,18 @@ class LRPEpsilonPlus(LRPBase):
         self.stabilizer = stabilizer
         self.zennit_canonizers = zennit_canonizers
 
-        zennit_composite = _get_epsilon_plus_composite(
-            epsilon, stabilizer, zennit_canonizers)
         super().__init__(
             model,
-            zennit_composite,
+            None,
             forward_arg_extractor,
             additional_forward_arg_extractor,
             layer,
             n_classes
         )
+
+    def _build_composite(self) -> Composite:
+        return _get_epsilon_plus_composite(
+            self.epsilon, self.stabilizer, self.zennit_canonizers)
 
     def get_tunables(self) -> Dict[str, Tuple[type, dict]]:
         """
@@ -362,16 +385,18 @@ class LRPEpsilonAlpha2Beta1(LRPBase):
         self.stabilizer = stabilizer
         self.zennit_canonizers = zennit_canonizers
 
-        zennit_composite = _get_epsilon_alpha2_beta1_composite(
-            epsilon, stabilizer, zennit_canonizers)
         super().__init__(
             model,
-            zennit_composite,
+            None,
             forward_arg_extractor,
             additional_forward_arg_extractor,
             layer,
             n_classes
         )
+
+    def _build_composite(self) -> Composite:
+        return _get_epsilon_alpha2_beta1_composite(
+            self.epsilon, self.stabilizer, self.zennit_canonizers)
 
     def get_tunables(self) -> Dict[str, Tuple[type, dict]]:
         """

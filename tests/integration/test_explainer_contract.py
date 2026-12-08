@@ -17,6 +17,7 @@ from pnpxai.explainers import (
     IntegratedGradients,
     KernelShap,
     Lime,
+    LRPBase,
     LRPEpsilonAlpha2Beta1,
     LRPEpsilonGammaBox,
     LRPEpsilonPlus,
@@ -66,23 +67,6 @@ TUNED = {
 
 def name_of(explainer_type):
     return explainer_type.__name__
-
-
-def with_known_defects(explainers, affected, reason, raises=AssertionError):
-    """Parametrize over explainers, marking the affected ones as expected failures."""
-    return pytest.mark.parametrize(
-        "explainer_type",
-        [
-            pytest.param(
-                explainer,
-                id=name_of(explainer),
-                marks=pytest.mark.xfail(strict=True, raises=raises, reason=reason)
-                if explainer in affected
-                else (),
-            )
-            for explainer in explainers
-        ],
-    )
 
 
 @pytest.fixture
@@ -238,11 +222,8 @@ class TestTunables:
 
 # Guided Grad-CAM is left out: its two interpolation modes, "nearest" and
 # "area", coincide when a map is upsampled by a whole factor, as it is here.
-@with_known_defects(
-    sorted(set(TUNED) - {GuidedGradCam}, key=name_of),
-    affected=(LRPUniformEpsilon, LRPEpsilonPlus, LRPEpsilonGammaBox, LRPEpsilonAlpha2Beta1),
-    reason="Known defect: LRP builds its zennit composite in the constructor, so parameters "
-    "changed with set_kwargs, as the optimizer does, have no effect.",
+@pytest.mark.parametrize(
+    "explainer_type", sorted(set(TUNED) - {GuidedGradCam}, key=name_of), ids=name_of
 )
 def test_a_tuned_parameter_changes_the_explanation(explainer_type, model, images, targets):
     torch.manual_seed(4)
@@ -253,7 +234,7 @@ def test_a_tuned_parameter_changes_the_explanation(explainer_type, model, images
     assert not torch.allclose(default, tuned)
 
 
-@pytest.mark.parametrize(
+LRP_PARAMETERS = pytest.mark.parametrize(
     "explainer_type, kwargs",
     [
         (LRPUniformEpsilon, {"epsilon": 0.9}),
@@ -263,6 +244,9 @@ def test_a_tuned_parameter_changes_the_explanation(explainer_type, model, images
     ],
     ids=lambda value: name_of(value) if isinstance(value, type) else "",
 )
+
+
+@LRP_PARAMETERS
 def test_lrp_parameters_take_effect_through_the_constructor(
     explainer_type, kwargs, model, images, targets
 ):
@@ -270,6 +254,28 @@ def test_lrp_parameters_take_effect_through_the_constructor(
     configured = explainer_type(model, **kwargs).attribute(images, targets)
 
     assert not torch.allclose(default, configured)
+
+
+@LRP_PARAMETERS
+def test_lrp_parameters_set_later_equal_parameters_given_to_the_constructor(
+    explainer_type, kwargs, model, images, targets
+):
+    # The optimizer changes parameters with set_kwargs.
+    set_later = explainer_type(model).set_kwargs(**kwargs).attribute(images, targets)
+    configured = explainer_type(model, **kwargs).attribute(images, targets)
+
+    assert torch.equal(set_later, configured)
+
+
+def test_lrp_uses_a_composite_given_explicitly(model, images, targets):
+    reference = LRPEpsilonPlus(model, epsilon=0.9)
+    expected = reference.attribute(images, targets)
+
+    with_base_class = LRPBase(model, reference.zennit_composite)
+    overridden = LRPUniformEpsilon(model).set_kwargs(zennit_composite=reference.zennit_composite)
+
+    assert torch.equal(with_base_class.attribute(images, targets), expected)
+    assert torch.equal(overridden.attribute(images, targets), expected)
 
 
 @pytest.mark.parametrize("explainer_type", [Gradient, GradientXInput, RAP], ids=name_of)
