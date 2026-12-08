@@ -1,12 +1,14 @@
-from typing import Optional
+from typing import Optional, Tuple, Union
 
 import torch
+import torch.nn.functional as F
 from torchvision import transforms
 from scipy.stats import spearmanr
 
 from pnpxai.core._types import Model
 from pnpxai.explainers.base import Explainer
 from pnpxai.evaluator.metrics.base import Metric
+from pnpxai.utils import format_into_tuple, format_out_tuple_if_single
 
 
 class MuFidelity(Metric):
@@ -27,7 +29,8 @@ class MuFidelity(Metric):
         noise_scale (int): Scale factor for Gaussian random noise.
         batch_size (int): Batch size for model evaluation.
         grid_size (int): Size of the grid for creating subsets.
-        baseline (Union[float, torch.Tensor]): Baseline value for masked subsets.
+        baseline (Union[float, torch.Tensor, Tuple]): Baseline value for masked subsets. For a model
+            with several explained inputs, a tuple gives one value for each.
         mask_agg_dim (Optional[int]): Dimension to aggregate masks.
         **kwargs: Additional kwargs to compute metric in an evaluator. Not required for single usage.
 
@@ -56,63 +59,91 @@ class MuFidelity(Metric):
 
     def evaluate(
         self,
-        inputs: torch.Tensor,
+        inputs: Union[torch.Tensor, Tuple[torch.Tensor]],
         targets: torch.Tensor,
-        attributions: Optional[torch.Tensor] = None,
-    ) -> torch.Tensor:
+        attributions: Optional[Union[torch.Tensor, Tuple[torch.Tensor]]] = None,
+    ) -> Union[torch.Tensor, Tuple[torch.Tensor]]:
         """
         Args:
-            inputs (torch.Tensor): The input data (N x C x H x W).
+            inputs (Union[torch.Tensor, Tuple[torch.Tensor]]): The input data (N x C x H x W).
+                For a model with several inputs, a tuple of them.
             targets (torch.Tensor): The target labels for the inputs (N x 1).
-            attributions (torch.Tensor): The attributions of the inputs.
+            attributions (Union[torch.Tensor, Tuple[torch.Tensor]]): The attributions of the inputs.
 
         Returns:
-            torch.Tensor: The result of the metric evaluation.
+            Union[torch.Tensor, Tuple[torch.Tensor]]: The result of the metric evaluation. For a model
+                with several explained inputs, a tuple with one tensor for each: the fidelity of
+                its attributions when that input alone is masked.
         """
-        attributions = self._get_attributions(inputs, targets, attributions).to(self.device)
+        attributions = self._get_attributions(inputs, targets, attributions)
+        attributions = tuple(attr.to(self.device) for attr in format_into_tuple(attributions))
+        forward_args, additional_forward_args = self._extract_forward_args(inputs)
+        assert len(forward_args) == len(attributions), (
+            "Must have attributions for every explained input."
+        )
+        model_args = (*forward_args, *additional_forward_args)
 
-        outputs = self.model(inputs)
+        outputs = self.model(*model_args)
         n_classes = outputs.shape[-1]
         predictions = (
             outputs.to(self.device) * torch.eye(n_classes).to(self.device)[targets.to(self.device)]
         ).sum(dim=-1).detach()
 
-        # input, target, attr, pred
-        evaluations = []
-        zipped = zip(inputs, targets, attributions, predictions)
-        for input, target, attr, pred in zipped:
-            repeated = torch.stack([input]*self.n_perturb).to(self.device)
-            # Add Gaussian random noise
-            std, mean = torch.std_mean(repeated)
-            noise = torch.randn_like(repeated).to(self.device) * std.to(self.device) + mean.to(self.device)
-            perturbed = self.noise_scale * noise + repeated
-            perturbed = torch.minimum(repeated, perturbed)
-            perturbed = torch.maximum(repeated-1, perturbed)
+        evaluations = tuple(
+            self._evaluate_model_arg(pos, model_args, targets, attrs, predictions)
+            for pos, attrs in enumerate(attributions)
+        )
+        return format_out_tuple_if_single(evaluations)
 
-            # prepare the random masks that will designate the modified subset (S in original equation)
-            subset_size = int(self.grid_size ** 2 * self.noise_scale)
-            subset_mask = torch.randn(
-                (self.n_perturb, self.grid_size ** 2)).to(self.device)
-            subset_mask = torch.argsort(subset_mask, dim=-1) > subset_size
-            subset_mask = torch.reshape(subset_mask.type(
-                torch.float32), (self.n_perturb, 1, self.grid_size, self.grid_size))
-            subset_mask = transforms.Resize(
-                perturbed.shape[-2:],
-                transforms.InterpolationMode("nearest")
-            ).forward(subset_mask)
-            if self.mask_agg_dim is not None:
-                subset_mask = subset_mask.mean(dim=self.mask_agg_dim)
+    def _extract_forward_args(
+        self, inputs: Union[torch.Tensor, Tuple[torch.Tensor]],
+    ) -> Tuple[Tuple[torch.Tensor], Tuple[torch.Tensor]]:
+        # The explainer tells the inputs it explains from those it passes on to the model.
+        if isinstance(self.explainer, Explainer):
+            forward_args, additional_forward_args = self.explainer._extract_forward_args(inputs)
+        else:
+            forward_args, additional_forward_args = inputs, None
+        return format_into_tuple(forward_args), format_into_tuple(additional_forward_args)
+
+    def _evaluate_model_arg(
+        self,
+        pos: int,
+        model_args: Tuple[torch.Tensor],
+        targets: torch.Tensor,
+        attributions: torch.Tensor,
+        predictions: torch.Tensor,
+    ) -> torch.Tensor:
+        baselines = format_into_tuple(self.baseline)
+        baseline = baselines[pos] if len(baselines) > 1 else baselines[0]
+
+        # target, attr, pred
+        evaluations = []
+        zipped = zip(targets, attributions, predictions)
+        for idx, (target, attr, pred) in enumerate(zipped):
+            repeated = torch.stack([model_args[pos][idx]]*self.n_perturb).to(self.device)
+            perturbed = self._add_noise(repeated)
+            subset_mask = self._generate_subset_mask(perturbed)
 
             # Use the masks to set the selected subsets to baseline state
             masked = perturbed * subset_mask + \
-                (1.0 - subset_mask) * self.baseline
-            masked = masked.to(self.device)
+                (1.0 - subset_mask) * baseline
+            masked = masked.to(dtype=repeated.dtype, device=self.device)
 
-            masked_output = _forward_batch(self.model, masked, self.batch_size)
+            # The other inputs of the model stay as they are
+            masked_args = tuple(
+                masked if i == pos else torch.stack([arg[idx]]*self.n_perturb)
+                for i, arg in enumerate(model_args)
+            )
+            masked_output = _forward_batch(self.model, masked_args, self.batch_size)
             pred_diff = pred - masked_output[:, target]
 
-            masked_attr = (attr * (1.0 - subset_mask))\
-                .sum(dim=tuple(range(1, subset_mask.ndim)))
+            removed = 1.0 - subset_mask
+            if attr.ndim >= removed.ndim:
+                # Attributions with more dimensions than the input, such as
+                # those of token embeddings: one mask value for each position
+                removed = removed.reshape(
+                    *removed.shape, *(1,) * (attr.ndim + 1 - removed.ndim))
+            masked_attr = (attr * removed).sum(dim=tuple(range(1, removed.ndim)))
 
             corr, _ = spearmanr(
                 pred_diff.cpu().detach().numpy(),
@@ -121,16 +152,51 @@ class MuFidelity(Metric):
             evaluations.append(corr)
         return torch.tensor(evaluations)
 
+    def _add_noise(self, repeated: torch.Tensor) -> torch.Tensor:
+        if not repeated.is_floating_point():
+            # Token ids and other discrete inputs take no noise. They are masked only.
+            return repeated
+        # Add Gaussian random noise
+        std, mean = torch.std_mean(repeated)
+        noise = torch.randn_like(repeated).to(self.device) * std.to(self.device) + mean.to(self.device)
+        perturbed = self.noise_scale * noise + repeated
+        perturbed = torch.minimum(repeated, perturbed)
+        perturbed = torch.maximum(repeated-1, perturbed)
+        return perturbed
+
+    def _generate_subset_mask(self, perturbed: torch.Tensor) -> torch.Tensor:
+        # prepare the random masks that will designate the modified subset (S in original equation)
+        subset_size = int(self.grid_size ** 2 * self.noise_scale)
+        subset_mask = torch.randn(
+            (self.n_perturb, self.grid_size ** 2)).to(self.device)
+        subset_mask = torch.argsort(subset_mask, dim=-1) > subset_size
+        subset_mask = subset_mask.type(torch.float32)
+        if perturbed.ndim == 2:
+            # A sequence, such as token ids: the cells of the grid are laid along it
+            return F.interpolate(
+                subset_mask.unsqueeze(1), size=perturbed.shape[-1], mode="nearest",
+            ).squeeze(1)
+        subset_mask = torch.reshape(
+            subset_mask, (self.n_perturb, 1, self.grid_size, self.grid_size))
+        subset_mask = transforms.Resize(
+            perturbed.shape[-2:],
+            transforms.InterpolationMode("nearest")
+        ).forward(subset_mask)
+        if self.mask_agg_dim is not None:
+            subset_mask = subset_mask.mean(dim=self.mask_agg_dim)
+        return subset_mask
+
 
 def _forward_batch(model, inputs, batch_size) -> torch.Tensor:
     training_mode = model.training
     model.eval()
     device = next(model.parameters()).device
+    inputs = format_into_tuple(inputs)
     outputs = []
-    indices = list(range(len(inputs)))
+    indices = list(range(len(inputs[0])))
     while indices:
         curr_indices, indices = indices[:batch_size], indices[batch_size:]
-        outputs.append(model(inputs[curr_indices].to(device)))
+        outputs.append(model(*(inp[curr_indices].to(device) for inp in inputs)))
     model.training = training_mode
     return torch.cat(outputs).detach()
 

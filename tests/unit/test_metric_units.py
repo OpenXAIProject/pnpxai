@@ -26,6 +26,33 @@ class _FixedMap(Explainer):
         return self.attributions[: len(inputs)]
 
 
+class _ImageAndTokens(nn.Module):
+    """A model of an image and a sequence of token ids that records its calls."""
+
+    N_TOKENS = 10
+
+    def __init__(self):
+        super().__init__()
+        self.image_head = nn.Linear(3 * 8 * 8, 3)
+        self.embedding = nn.Embedding(self.N_TOKENS, 3)
+        self.calls = []
+
+    def forward(self, images, token_ids):
+        self.calls.append((images.clone(), token_ids.clone()))
+        return self.image_head(images.flatten(1)) + self.embedding(token_ids).sum(1)
+
+
+@pytest.fixture
+def two_input_model():
+    return _ImageAndTokens().eval()
+
+
+@pytest.fixture
+def token_ids():
+    # Token 0 and token 9 are left out: the tests mask with them.
+    return torch.randint(1, 9, (2, 6))
+
+
 @pytest.fixture
 def model():
     return linear_classifier((3, 8, 8))
@@ -137,9 +164,26 @@ class TestComplexity:
         expected = self.evaluate(model, rgb_to_grayscale(attributions).squeeze(1))
         assert torch.allclose(self.evaluate(model, attributions), expected)
 
-    def test_rejects_maps_without_spatial_dimensions(self, model):
+    def test_scores_one_dimensional_maps(self, model):
+        # One value per token, for example.
+        attributions = torch.stack([torch.ones(8), torch.arange(8.0)])
+        scores = self.evaluate(model, attributions, n_bins=8)
+
+        assert scores[0].item() == 0.0
+        assert scores[1].item() == pytest.approx(math.log(8))
+
+    def test_rejects_maps_with_more_than_three_dimensions(self, model):
         with pytest.raises(AssertionError):
-            self.evaluate(model, torch.ones(2, 8))
+            self.evaluate(model, torch.ones(2, 3, 4, 8, 8))
+
+    def test_scores_every_map_of_a_tuple(self, model, inputs, targets):
+        image_map, token_map = torch.rand(2, 8, 8), torch.rand(2, 6)
+        metric = Complexity(model)
+
+        image_scores, token_scores = metric.evaluate(inputs, targets, (image_map, token_map))
+
+        assert torch.equal(image_scores, metric.evaluate(inputs, targets, image_map))
+        assert torch.equal(token_scores, metric.evaluate(inputs, targets, token_map))
 
     def test_asks_the_explainer_when_no_map_is_given(self, model, inputs, targets):
         attributions = torch.randn(2, 8, 8)
@@ -162,6 +206,16 @@ class TestForwardBatch:
 
         assert torch.allclose(outputs, expected, atol=1e-6)
         assert model.n_samples_seen == 7 and not outputs.requires_grad
+
+    def test_passes_every_tensor_of_a_tuple_to_the_model(self, two_input_model):
+        images, token_ids = torch.randn(5, 3, 8, 8), torch.randint(0, 10, (5, 6))
+        expected = two_input_model(images, token_ids).detach()
+        two_input_model.calls.clear()
+
+        outputs = _forward_batch(two_input_model, (images, token_ids), batch_size=2)
+
+        assert torch.allclose(outputs, expected, atol=1e-6)
+        assert [len(batch) for batch, _ in two_input_model.calls] == [2, 2, 1]
 
 
 class TestMuFidelity:
@@ -186,6 +240,92 @@ class TestMuFidelity:
         metric = MuFidelity(model, n_perturb=7, noise_scale=0.3, grid_size=5, baseline=1.0)
         assert (metric.n_perturb, metric.noise_scale) == (7, 0.3)
         assert (metric.grid_size, metric.baseline, metric.mask_agg_dim) == (5, 1.0, None)
+
+
+class TestMuFidelityOnTwoInputs:
+    """Each input is masked in turn, and gets its own correlation."""
+
+    N_PERTURB = 16
+
+    def evaluate(self, model, inputs, token_ids, targets, baseline=0.0):
+        maps = (torch.randn(2, 8, 8), torch.randn(2, 6))
+        metric = MuFidelity(model, n_perturb=self.N_PERTURB, baseline=baseline)
+        scores = metric.evaluate((inputs, token_ids), targets, maps)
+        # The first call is the prediction, then one call per sample and input.
+        _, image_0, image_1, tokens_0, tokens_1 = model.calls
+        return scores, (image_0, image_1), (tokens_0, tokens_1)
+
+    def test_returns_one_correlation_per_input_and_sample(
+        self, two_input_model, inputs, token_ids, targets
+    ):
+        (image_scores, token_scores), _, _ = self.evaluate(
+            two_input_model, inputs, token_ids, targets
+        )
+
+        assert image_scores.shape == token_scores.shape == (2,)
+        assert ((image_scores.abs() <= 1) & (token_scores.abs() <= 1)).all()
+
+    def test_the_tokens_stay_as_they_are_while_the_image_is_masked(
+        self, two_input_model, inputs, token_ids, targets
+    ):
+        _, image_calls, _ = self.evaluate(two_input_model, inputs, token_ids, targets)
+
+        for sample, (images, tokens) in enumerate(image_calls):
+            assert torch.equal(tokens, token_ids[sample].expand(self.N_PERTURB, -1))
+            assert not torch.equal(images, inputs[sample].expand(self.N_PERTURB, -1, -1, -1))
+
+    def test_the_image_stays_as_it_is_while_the_tokens_are_masked(
+        self, two_input_model, inputs, token_ids, targets
+    ):
+        _, _, token_calls = self.evaluate(two_input_model, inputs, token_ids, targets)
+
+        for sample, (images, tokens) in enumerate(token_calls):
+            assert torch.equal(images, inputs[sample].expand(self.N_PERTURB, -1, -1, -1))
+            assert not torch.equal(tokens, token_ids[sample].expand(self.N_PERTURB, -1))
+
+    def test_masked_tokens_are_replaced_by_the_baseline_of_the_tokens(
+        self, two_input_model, inputs, token_ids, targets
+    ):
+        _, _, token_calls = self.evaluate(
+            two_input_model, inputs, token_ids, targets, baseline=(0.0, 9)
+        )
+
+        for sample, (_, tokens) in enumerate(token_calls):
+            original = token_ids[sample].expand(self.N_PERTURB, -1)
+            assert tokens.dtype == token_ids.dtype
+            assert ((tokens == original) | (tokens == 9)).all() and (tokens == 9).any()
+
+    def test_one_baseline_is_shared_by_the_inputs(
+        self, two_input_model, inputs, token_ids, targets
+    ):
+        _, _, token_calls = self.evaluate(two_input_model, inputs, token_ids, targets)
+
+        for sample, (_, tokens) in enumerate(token_calls):
+            original = token_ids[sample].expand(self.N_PERTURB, -1)
+            assert ((tokens == original) | (tokens == 0)).all() and (tokens == 0).any()
+
+    def test_maps_of_token_embeddings_are_masked_token_by_token(
+        self, two_input_model, inputs, token_ids, targets
+    ):
+        per_dimension = torch.randn(2, 6, 3)
+        maps = (torch.randn(2, 8, 8), per_dimension)
+
+        torch.manual_seed(0)
+        _, unpooled = MuFidelity(two_input_model, n_perturb=self.N_PERTURB).evaluate(
+            (inputs, token_ids), targets, maps
+        )
+        torch.manual_seed(0)
+        _, pooled = MuFidelity(two_input_model, n_perturb=self.N_PERTURB).evaluate(
+            (inputs, token_ids), targets, (maps[0], per_dimension.sum(-1))
+        )
+
+        assert torch.allclose(unpooled, pooled)
+
+    def test_needs_a_map_for_every_input(self, two_input_model, inputs, token_ids, targets):
+        with pytest.raises(AssertionError, match="every explained input"):
+            MuFidelity(two_input_model).evaluate(
+                (inputs, token_ids), targets, torch.randn(2, 8, 8)
+            )
 
 
 class TestSensitivity:
@@ -260,6 +400,56 @@ class TestSensitivity:
 
         assert torch.equal(metric.evaluate(inputs, targets), torch.zeros(2))
         assert shapes == [(2, 3, 8, 8), (4, 3, 8, 8), (4, 3, 8, 8)]
+
+    def test_two_inputs_get_one_score_each(self, model, inputs, token_ids, targets):
+        # The image map follows the image, the token map does not depend on it.
+        def explain(batch, _targets):
+            images, tokens = batch
+            return images, torch.ones(tokens.shape)
+
+        image_scores, token_scores = Sensitivity(model, explain, n_iter=3).evaluate(
+            (inputs, token_ids), targets
+        )
+
+        assert image_scores.shape == (2,) and (image_scores > 0).all()
+        assert torch.equal(token_scores, torch.zeros(2))
+
+    def test_discrete_inputs_are_not_perturbed(self, model, inputs, token_ids, targets):
+        seen = []
+
+        def explain(batch, _targets):
+            seen.append(batch)
+            return torch.ones_like(batch[0])
+
+        Sensitivity(model, explain, n_iter=3, epsilon=0.05).evaluate((inputs, token_ids), targets)
+
+        for sample, (images, tokens) in enumerate(seen[1:]):
+            assert torch.equal(tokens, token_ids[sample].expand(3, -1))
+            assert 0 < (images - inputs[sample]).abs().max() <= 0.05 + 1e-6
+
+    def test_every_map_is_postprocessed_by_its_own_postprocessor(
+        self, model, inputs, token_ids, targets
+    ):
+        def explain(batch, _targets):
+            images, tokens = batch
+            return torch.ones_like(images), torch.ones(*tokens.shape, 4)
+
+        metric = Sensitivity(model, explain).set_postprocessor(
+            (lambda attrs: attrs.sum(1), lambda attrs: attrs.sum(-1))
+        )
+        pooled_maps = (torch.full((2, 8, 8), 3.0), torch.full((2, 6), 4.0))
+
+        image_scores, token_scores = metric.evaluate((inputs, token_ids), targets, pooled_maps)
+
+        assert torch.equal(image_scores, torch.zeros(2))
+        assert torch.equal(token_scores, torch.zeros(2))
+
+    def test_needs_a_floating_point_input_to_perturb(self, model, token_ids, targets):
+        def explain(batch, _targets):
+            return torch.ones(batch.shape)
+
+        with pytest.raises(ValueError, match="no floating point input"):
+            Sensitivity(model, explain).evaluate(token_ids, targets)
 
     def test_warns_when_no_explainer_is_set(self, model, inputs, targets):
         with pytest.warns(UserWarning, match="explainer is not provided"):

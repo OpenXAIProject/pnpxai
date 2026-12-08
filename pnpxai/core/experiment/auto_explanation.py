@@ -311,6 +311,8 @@ class AutoExplanationForVisualQuestionAnswering(AutoExplanation):
             'baseline_fn': tuple(
                 modality.get_default_baseline_fn() for modality in self.modality
             ),
+            # values a masked pixel and a masked token are set to
+            'baseline': (0., self.mask_token_id),
             'channel_dim': tuple(modality.channel_dim for modality in self.modality),
         }
 

@@ -1,11 +1,12 @@
 import warnings
-from typing import Optional, Union, Callable
+from typing import Optional, Union, Callable, Tuple
 
 import torch
 
 from pnpxai.core._types import Model
 from pnpxai.explainers.base import Explainer
 from pnpxai.evaluator.metrics.base import Metric
+from pnpxai.utils import format_into_tuple, format_out_tuple_if_single
 
 
 class Sensitivity(Metric):
@@ -38,51 +39,73 @@ class Sensitivity(Metric):
 
     def evaluate(
         self,
-        inputs: torch.Tensor,
+        inputs: Union[torch.Tensor, Tuple[torch.Tensor]],
         targets: torch.Tensor,
-        attributions: Optional[torch.Tensor] = None,
-    ) -> torch.Tensor:
+        attributions: Optional[Union[torch.Tensor, Tuple[torch.Tensor]]] = None,
+    ) -> Union[torch.Tensor, Tuple[torch.Tensor]]:
         """
         Args:
-            inputs (torch.Tensor): The input data.
+            inputs (Union[torch.Tensor, Tuple[torch.Tensor]]): The input data. Of a tuple of inputs, the floating point ones are perturbed.
             targets (torch.Tensor): The target labels for the inputs.
-            attributions (Optional[torch.Tensor]): The attributions of the inputs.
+            attributions (Optional[Union[torch.Tensor, Tuple[torch.Tensor]]]): The attributions of the inputs.
 
         Returns:
-            torch.Tensor: The result of the metric evaluation.
+            Union[torch.Tensor, Tuple[torch.Tensor]]: The result of the metric evaluation. For a tuple of
+                attributions, as of a model with several inputs, a tuple with one tensor for each.
         """
         if self.explainer is None:
             warnings.warn('[Sensitivity] explainer is not provided. Please set explainer before evaluate.')
         explain_func = self.explainer.attribute if isinstance(self.explainer, Explainer) else self.explainer
         if attributions is None:
             attributions = self._postprocess(explain_func(inputs, targets))
-        attributions = attributions.to(self.device)
-        evaluations = []
-        for inp, target, attr in zip(inputs, targets, attributions):
-            # Add random uniform noise which ranges [-epsilon, epsilon]
-            perturbed = torch.stack([inp]*self.n_iter)
-            noise = (
-                torch.rand_like(perturbed).to(self.device) * self.epsilon * 2 \
-                - self.epsilon
-            )
-            perturbed += noise
+        attributions = tuple(attr.to(self.device) for attr in format_into_tuple(attributions))
+
+        is_multi_input = isinstance(inputs, (tuple, list))
+        inputs = format_into_tuple(inputs)
+        if not any(inp.is_floating_point() for inp in inputs):
+            raise ValueError('[Sensitivity] There is no floating point input to perturb.')
+
+        evaluations = tuple([] for _ in attributions)
+        for idx, target in enumerate(targets):
+            perturbed = tuple(self._perturb(inp[idx]) for inp in inputs)
             # Get perturbed attribution results
-            perturbed_attr = self._postprocess(explain_func(
-                perturbed.to(self.device),
+            perturbed_attrs = self._postprocess(explain_func(
+                perturbed if is_multi_input else perturbed[0],
                 target.repeat(self.n_iter),
             ))
             # Get maximum of the difference between the perturbed attribution and the original attribution
-            attr_norm = torch.linalg.norm(attr).to(self.device)
-            attr_diff = attr.to(self.device) - perturbed_attr.to(self.device)
-            sens = max([torch.linalg.norm(diff)/attr_norm for diff in attr_diff])
-            evaluations.append(sens)
-        return torch.stack(evaluations).to(self.device)
+            for evals, attrs, perturbed_attr in zip(
+                evaluations, attributions, format_into_tuple(perturbed_attrs),
+            ):
+                attr = attrs[idx]
+                attr_norm = torch.linalg.norm(attr)
+                attr_diff = attr - perturbed_attr.to(self.device)
+                evals.append(max([torch.linalg.norm(diff)/attr_norm for diff in attr_diff]))
+        evaluations = tuple(torch.stack(evals).to(self.device) for evals in evaluations)
+        return format_out_tuple_if_single(evaluations)
 
-    def _postprocess(self, attributions: torch.Tensor) -> torch.Tensor:
+    def _perturb(self, sample: torch.Tensor) -> torch.Tensor:
+        perturbed = torch.stack([sample]*self.n_iter).to(self.device)
+        if not perturbed.is_floating_point():
+            # Token ids and other discrete inputs are repeated as they are
+            return perturbed
+        # Add random uniform noise which ranges [-epsilon, epsilon]
+        noise = torch.rand_like(perturbed) * self.epsilon * 2 - self.epsilon
+        return perturbed + noise
+
+    def _postprocess(
+        self, attributions: Union[torch.Tensor, Tuple[torch.Tensor]],
+    ) -> Union[torch.Tensor, Tuple[torch.Tensor]]:
         # Attributions given to the metric by an experiment are postprocessed.
         # The attributions of the perturbed inputs are postprocessed the same
         # way, so that the two are comparable.
         if self.postprocessor is None:
             return attributions
-        return self.postprocessor(attributions)
+        postprocessed = tuple(
+            postprocessor(attrs) for postprocessor, attrs in zip(
+                format_into_tuple(self.postprocessor),
+                format_into_tuple(attributions),
+            )
+        )
+        return format_out_tuple_if_single(postprocessed)
 

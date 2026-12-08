@@ -3,8 +3,8 @@
 ``tutorials/auto_explanation_vqa_example.py``.
 
 The model takes an image and a question. Every explanation, post-processed
-map and pixel-flipping score comes as a pair: one entry for the image and one
-for the question.
+map and score comes as a pair: one entry for the image and one for the
+question.
 """
 
 import pytest
@@ -53,8 +53,7 @@ def unnormalized_l1_pair(experiment):
     )
 
 
-@pytest.fixture
-def experiment():
+def make_experiment(mask_token_id=0):
     torch.manual_seed(0)
     model = ToyVQA().eval()
     loader = labelled_loader(
@@ -64,12 +63,17 @@ def experiment():
         model,
         loader,
         layer=["pixel_values", model.embedding],
-        mask_token_id=0,
+        mask_token_id=mask_token_id,
         input_extractor=lambda batch: tuple(batch[:-1]),
         forward_arg_extractor=lambda inputs: inputs[:2],
         label_extractor=lambda batch: batch[-1],
         target_extractor=lambda outputs: outputs.argmax(-1),
     )
+
+
+@pytest.fixture
+def experiment():
+    return make_experiment()
 
 
 class TestSetup:
@@ -82,6 +86,17 @@ class TestSetup:
         assert [type(explainer).__name__ for explainer in experiment.manager.explainers] == (
             RECOMMENDED
         )
+
+    def test_offers_the_four_default_metrics(self, experiment):
+        assert [type(metric) for metric in experiment.manager.metrics] == [
+            MuFidelity, AbPC, Sensitivity, Complexity,
+        ]
+
+    def test_mu_fidelity_masks_pixels_with_zero_and_tokens_with_the_mask_token(self):
+        experiment = make_experiment(mask_token_id=7)
+        mu_fidelity = experiment.manager.get_metric_by_id(metric_id(experiment, MuFidelity))
+
+        assert mu_fidelity.baseline == (0.0, 7)
 
     def test_pairs_every_image_post_processor_with_every_text_one(self, experiment):
         postprocessors = experiment.manager.postprocessors
@@ -119,20 +134,17 @@ class TestExplainAndEvaluate:
             )
 
     @pytest.mark.parametrize("metric_type", [MuFidelity, Sensitivity, Complexity])
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AttributeError,
-        reason="Known defect: three of the four default metrics take a single tensor "
-        "and fail on the pair of maps a two-input model produces.",
-    )
-    def test_every_default_metric_supports_two_inputs(self, experiment, metric_type):
+    def test_the_other_default_metrics_score_both_maps_as_well(self, experiment, metric_type):
         result = experiment.run_batch(
             explainer_id(experiment, "Gradient"),
             unnormalized_l1_pair(experiment),
             metric_id(experiment, metric_type),
             DATA_IDS,
         )
-        assert len(result["evaluation"]) == 2
+
+        image_score, question_score = result["evaluation"]
+        assert image_score.shape == question_score.shape == (2,)
+        assert image_score.isfinite().all() and question_score.isfinite().all()
 
 
 class TestOptimize:
