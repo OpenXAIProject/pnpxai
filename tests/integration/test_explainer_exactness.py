@@ -9,6 +9,7 @@ LRP with a vanishing epsilon to gradient times input. These identities turn
 
 import pytest
 import torch
+from torch import nn
 
 from pnpxai.explainers import (
     AttentionRollout,
@@ -31,9 +32,28 @@ from pnpxai.explainers.utils.baselines import (
     ZeroBaselineFunction,
 )
 from pnpxai.explainers.utils.feature_masks import FeatureMaskFunction
-from tests.toy_models import SmallCNN, TinyViT, linear_classifier, quadrant_images
+from tests.toy_models import (
+    VOCAB_SIZE,
+    SmallCNN,
+    TinyViT,
+    linear_classifier,
+    quadrant_images,
+    random_token_ids,
+)
 
 SHAPE = (3, 8, 8)
+
+
+class BagOfEmbeddings(nn.Module):
+    """A text classifier that is linear in its token embeddings."""
+
+    def __init__(self):
+        super().__init__()
+        self.embedding = nn.Embedding(VOCAB_SIZE, 6)
+        self.fc = nn.Linear(6, 2)
+
+    def forward(self, input_ids):
+        return self.fc(self.embedding(input_ids).mean(1))
 
 
 class Quadrants(FeatureMaskFunction):
@@ -106,14 +126,17 @@ class TestLinearModel:
         attributions = SmoothGrad(linear_model, noise_level=0.5).attribute(inputs, targets)
         assert torch.allclose(attributions, weights, atol=1e-6)
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="Known defect: VarGrad subtracts the mean gradient instead of its square, "
-        "so it does not return the variance.",
-    )
     def test_var_grad_of_a_constant_gradient_is_zero(self, linear_model, inputs, targets):
         attributions = VarGrad(linear_model).attribute(inputs, targets)
+        assert torch.allclose(attributions, torch.zeros_like(attributions), atol=1e-6)
+
+    def test_var_grad_at_a_layer_of_a_constant_gradient_is_zero(self):
+        # Embedding, mean over tokens, linear head: the gradient with respect
+        # to the embeddings is the same for every noisy copy of them.
+        model = BagOfEmbeddings().eval()
+        attributions = VarGrad(model, layer=model.embedding).attribute(
+            random_token_ids(3), torch.tensor([0, 1, 0])
+        )
         assert torch.allclose(attributions, torch.zeros_like(attributions), atol=1e-6)
 
     def test_kernel_shap_recovers_the_shapley_value_of_each_segment(
@@ -150,6 +173,15 @@ class TestLinearModel:
             for segment in range(4):
                 values = attributions[sample][:, mask[sample] == segment]
                 assert torch.allclose(values, values[0, 0].expand_as(values), atol=1e-6)
+
+
+def test_var_grad_is_a_variance_and_so_never_negative():
+    torch.manual_seed(0)
+    model, images = SmallCNN().eval(), quadrant_images(4)
+
+    attributions = VarGrad(model, noise_level=0.5).attribute(images, model(images).argmax(-1))
+
+    assert (attributions >= 0).all() and (attributions > 0).any()
 
 
 class TestBiasFreeReluNetwork:
