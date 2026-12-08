@@ -340,7 +340,7 @@ class Experiment(Observable):
             timeout (Optional[float]): A float to specify the timeout for optimization. Ignored, if `n_trials` is specified.
 
         Returns:
-            The Experiment instance with updated results and state.
+            The optimized explainer and postprocessor, bound to the model of the experiment, and the Optuna study.
 
         This method orchestrates the experiment by configuring the manager, obtaining explainer and metric instances,
         processing data, generating explanations, and evaluating metrics. It then saves the results in the manager.
@@ -378,11 +378,13 @@ class Experiment(Observable):
             timeout=timeout,
             n_jobs=1,
         )
-        opt_explainer = study.best_trial.user_attrs['explainer']
-        opt_postprocessor = study.best_trial.user_attrs['postprocessor']
+        # `study.best_trial` is a deep copy: its explainer is bound to a copy
+        # of the model. The trial kept by the study holds the explainer itself,
+        # which the experiment can explain and evaluate with.
+        best_trial = study.get_trials(deepcopy=False)[study.best_trial.number]
         return OptimizationOutput(
-            explainer=opt_explainer,
-            postprocessor=opt_postprocessor,
+            explainer=best_trial.user_attrs['explainer'],
+            postprocessor=best_trial.user_attrs['postprocessor'],
             study=study,
         )
 

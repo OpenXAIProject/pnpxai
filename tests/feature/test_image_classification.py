@@ -309,12 +309,6 @@ class TestOptimize:
         )
         assert len(optimized.study.trials) == 2
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="Known defect: optimize() returns Optuna's deep copy of the explainer, bound "
-        "to a copy of the model, which the experiment's metrics refuse to evaluate.",
-    )
     def test_the_optimized_explainer_can_be_evaluated_by_the_experiment(self, experiment):
         experiment.predict_batch(DATA_IDS)
         optimized = experiment.optimize(
@@ -325,11 +319,30 @@ class TestOptimize:
             n_trials=2,
             seed=0,
         )
+        assert optimized.explainer.model is experiment.model
         added = experiment.manager.add_explainer(optimized.explainer)
 
         result = experiment.run_batch(added, 0, metric_id(experiment, Complexity), DATA_IDS)
 
         assert result["evaluation"].shape == (4,)
+
+    def test_the_optimized_components_are_those_of_the_best_trial(self, experiment):
+        experiment.predict_batch(DATA_IDS)
+        optimized = experiment.optimize(
+            DATA_IDS,
+            explainer_id(experiment, "SmoothGrad"),
+            metric_id(experiment, AbPC),
+            sampler="random",
+            n_trials=4,
+            seed=0,
+        )
+        best = optimized.study.best_trial
+
+        assert optimized.explainer.noise_level == best.params["explainer.noise_level"]
+        assert optimized.explainer.n_iter == best.params["explainer.n_iter"]
+        assert type(optimized.postprocessor.pooling_fn).__name__.lower() == (
+            best.params["postprocessor.pooling_fn.method"]
+        )
 
 
 class TestAttentionModel:
