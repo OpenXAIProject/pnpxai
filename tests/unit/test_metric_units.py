@@ -286,11 +286,6 @@ class TestPixelFlippingSettings:
         assert torch.allclose(metric.prob_fn(logits), logits.softmax(-1))
         assert metric.pred_fn(logits).item() == 1
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=RuntimeError,
-        reason="Known defect: pixel flipping fails on inputs with fewer than n_steps - 2 features.",
-    )
     def test_works_when_there_are_fewer_features_than_steps(self):
         model = nn.Sequential(nn.Flatten(), nn.Linear(3 * 2 * 2, 2))
         scores = MoRF(model).evaluate(

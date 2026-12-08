@@ -235,12 +235,6 @@ class TestAdditionalForwardArguments:
 
 
 class TestShortSequences:
-    @pytest.mark.xfail(
-        strict=True,
-        raises=RuntimeError,
-        reason="Known defect: the pixel-flipping metrics fail on sequences with fewer "
-        "tokens than n_steps - 2, which is 8 with the default ten steps.",
-    )
     def test_a_seven_token_sequence_can_be_evaluated(self):
         experiment = build_experiment(sequence_length=7)
         result = experiment.run_batch(

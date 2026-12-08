@@ -171,4 +171,4 @@ class Objective:
         # Keep current explainer and postprocessor on trial
         trial.set_user_attr('explainer', explainer)
         trial.set_user_attr('postprocessor', postprocessor)
-        return (sum(*evals) / len(evals)).item()
+        return (sum(ev.sum() for ev in evals) / len(evals)).item()

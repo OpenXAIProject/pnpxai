@@ -162,12 +162,6 @@ class TestOptimize:
             "postprocessor.TextModality.pooling_fn.method",
         } <= set(optimized.study.best_params)
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=RuntimeError,
-        reason="Known defect: the objective combines the image and question scores with "
-        "sum(*evals), which is a scalar only when a single sample is optimized.",
-    )
     def test_tunes_an_explainer_on_several_samples(self, experiment):
         optimized = self.optimize(experiment, DATA_IDS)
         assert len(optimized.study.trials) == 2
