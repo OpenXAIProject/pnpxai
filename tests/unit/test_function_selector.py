@@ -62,3 +62,12 @@ class TestFunctionSelector:
         first, second = FunctionSelector(), FunctionSelector()
         first.add("scaler", _Scaler)
         assert second.choices == []
+
+    def test_a_selector_does_not_change_the_dictionaries_it_was_built_from(self):
+        registry, defaults = {"scaler": _Scaler}, {"factor": 3}
+        selector = FunctionSelector(registry, default_kwargs=defaults)
+
+        selector.add("other", _Other)
+        selector.delete("scaler")
+
+        assert registry == {"scaler": _Scaler} and defaults == {"factor": 3}

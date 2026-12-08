@@ -164,16 +164,9 @@ class TestSelectors:
         # One pooling choice times the two default normalizations.
         assert len(modality.get_default_postprocessors()) == 2
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="Known defect: modalities share the module-level registries, "
-        "so adding a function to one selector adds it to every modality.",
-    )
     def test_customising_one_modality_leaves_the_others_alone(self):
         modality = ImageModality()
-        try:
-            modality.pooling_fn_selector.add("custom", SumPos)
-            assert "custom" not in ImageModality().pooling_fn_selector.choices
-        finally:
-            modality.pooling_fn_selector.delete("custom")
+        modality.pooling_fn_selector.add("custom", SumPos)
+
+        assert "custom" in modality.pooling_fn_selector.choices
+        assert "custom" not in ImageModality().pooling_fn_selector.choices
