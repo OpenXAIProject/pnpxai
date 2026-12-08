@@ -152,11 +152,6 @@ class TestRecommend:
         assert "detected_architectures" in printed and "Convolution" in printed
         assert "explainers" in printed and "GradCam" in printed
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=TypeError,
-        reason="Known defect: recommend() fails on a model with no detectable module type.",
-    )
     def test_a_model_without_known_modules_gets_an_empty_recommendation(self, recommender):
         output = recommender.recommend(ImageModality(), nn.Sequential(nn.Flatten(), nn.ReLU()))
         assert output.explainers == []

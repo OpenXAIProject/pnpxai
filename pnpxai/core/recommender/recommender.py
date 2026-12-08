@@ -90,7 +90,7 @@ class XaiRecommender:
         explainers = []
         for mod in format_into_tuple(modality):
             modality_to_explainers = set(mod.EXPLAINERS)
-            arch_to_explainers = set.union(*(
+            arch_to_explainers = set().union(*(
                 self.architecture_to_explainers_map.data.get(
                     module_type, set())
                 for module_type in arch
