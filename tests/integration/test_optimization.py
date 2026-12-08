@@ -43,10 +43,24 @@ class CountingGradient(Explainer):
 
 
 class ZeroExplainer(Explainer):
-    """All-zero maps: fine as they are, but undefined after min-max scaling."""
+    """All-zero maps: constant, so min-max scaling has no range to work with."""
 
     def attribute(self, inputs, targets):
         return torch.zeros_like(inputs)
+
+
+class SometimesUndefined(Explainer):
+    """Returns maps that are not numbers for one value of its tunable parameter."""
+
+    def __init__(self, model, undefined=False):
+        super().__init__(model)
+        self.undefined = undefined
+
+    def attribute(self, inputs, targets):
+        return torch.full_like(inputs, float("nan") if self.undefined else 1.0)
+
+    def get_tunables(self):
+        return {"undefined": (list, {"choices": [True, False]})}
 
 
 @pytest.fixture
@@ -201,6 +215,24 @@ class TestFailedTrials:
     def test_a_trial_with_undefined_maps_fails_without_stopping_the_search(
         self, model, make_objective
     ):
+        search_space = {
+            "explainer.undefined": [True, False],
+            POOLING: ["sumpos"],
+            NORMALIZATION: ["identity"],
+        }
+
+        study = optimize(
+            make_objective(SometimesUndefined(model)),
+            direction="minimize",
+            sampler="grid",
+            search_space=search_space,
+        )
+
+        states = {trial.params["explainer.undefined"]: trial.state for trial in study.trials}
+        assert states == {True: TrialState.FAIL, False: TrialState.COMPLETE}
+        assert study.best_trial.params["explainer.undefined"] is False
+
+    def test_a_constant_map_is_scored_under_every_normalization(self, model, make_objective):
         search_space = {POOLING: ["sumpos"], NORMALIZATION: ["minmax", "identity"]}
 
         study = optimize(
@@ -210,10 +242,8 @@ class TestFailedTrials:
             search_space=search_space,
         )
 
-        states = {trial.params[NORMALIZATION]: trial.state for trial in study.trials}
-        assert states == {"minmax": TrialState.FAIL, "identity": TrialState.COMPLETE}
-        assert study.best_trial.params[NORMALIZATION] == "identity"
-        assert study.best_value == 0.0
+        assert {trial.state for trial in study.trials} == {TrialState.COMPLETE}
+        assert {trial.value for trial in study.trials} == {0.0}
 
 
 class TestTextModality:

@@ -1,3 +1,4 @@
+import torch
 from torch import Tensor
 from pnpxai.explainers.utils.base import UtilFunction
 
@@ -185,7 +186,10 @@ def minmax(attrs: Tensor):
     agg_dims = tuple(range(1, attrs.ndim))
     attrs_min = attrs.amin(agg_dims, keepdim=True)
     attrs_max = attrs.amax(agg_dims, keepdim=True)
-    return (attrs - attrs_min) / (attrs_max - attrs_min)
+    attrs_range = attrs_max - attrs_min
+    # A constant map has no range to scale by. It is mapped to zeros.
+    attrs_range = torch.where(attrs_range == 0, torch.ones_like(attrs_range), attrs_range)
+    return (attrs - attrs_min) / attrs_range
 
 
 class NormalizationFunction(UtilFunction):

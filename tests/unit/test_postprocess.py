@@ -121,13 +121,16 @@ class TestMinMax:
         attrs = torch.randn(2, 4, 4)
         assert torch.allclose(minmax(3.0 * attrs + 7.0), minmax(attrs), atol=1e-5)
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="Known defect: min-max of a constant map divides zero by zero and returns NaN.",
-    )
-    def test_constant_map_stays_finite(self):
-        assert minmax(torch.ones(1, 4, 4)).isfinite().all()
+    def test_a_constant_map_becomes_zeros(self):
+        # There is no range to scale by, and no value stands out.
+        assert torch.equal(minmax(torch.ones(2, 4, 4)), torch.zeros(2, 4, 4))
+
+    def test_a_constant_map_does_not_affect_the_other_samples(self):
+        attrs = torch.stack([torch.ones(4, 4), torch.arange(16.0).view(4, 4)])
+        scaled = minmax(attrs)
+
+        assert torch.equal(scaled[0], torch.zeros(4, 4))
+        assert torch.allclose(scaled[1], torch.arange(16.0).view(4, 4) / 15.0)
 
     def test_registries(self):
         assert NORMALIZATION_FUNCTIONS_FOR_IMAGE == {"minmax": MinMax, "identity": Identity}
