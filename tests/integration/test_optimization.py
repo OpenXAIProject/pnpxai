@@ -8,7 +8,7 @@ from optuna.study import StudyDirection
 from optuna.trial import TrialState
 
 from pnpxai.core.modality import ImageModality, TextModality
-from pnpxai.evaluator.metrics import AbPC, Complexity
+from pnpxai.evaluator.metrics import AbPC, Complexity, Sensitivity
 from pnpxai.evaluator.optimizer import Objective, optimize
 from pnpxai.explainers import (
     Explainer,
@@ -40,6 +40,13 @@ class CountingGradient(Explainer):
     def attribute(self, inputs, targets):
         self.n_calls += 1
         return Gradient(self.model).attribute(inputs, targets)
+
+
+class ConstantExplainer(Explainer):
+    """A map that does not depend on the input at all."""
+
+    def attribute(self, inputs, targets):
+        return torch.ones_like(inputs)
 
 
 class ZeroExplainer(Explainer):
@@ -140,6 +147,17 @@ class TestOptimize:
         )
 
         assert study.best_value == pytest.approx(scores.sum().item())
+
+    def test_a_metric_that_explains_again_is_given_the_post_processor(
+        self, model, make_objective
+    ):
+        # Sensitivity compares the pooled map with pooled maps of noisy inputs.
+        objective = make_objective(ConstantExplainer(model), metric=Sensitivity(model, n_iter=2))
+        search_space = {POOLING: ["sumpos", "l1norm"], NORMALIZATION: ["identity"]}
+
+        study = optimize(objective, direction="minimize", sampler="grid", search_space=search_space)
+
+        assert [trial.value for trial in study.trials] == [0.0, 0.0]
 
     def test_the_best_trial_carries_the_tuned_components(self, model, make_objective):
         study = optimize(make_objective(SmoothGrad(model)), sampler="random", n_trials=4, seed=0)

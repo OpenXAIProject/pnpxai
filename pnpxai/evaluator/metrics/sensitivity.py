@@ -55,8 +55,7 @@ class Sensitivity(Metric):
             warnings.warn('[Sensitivity] explainer is not provided. Please set explainer before evaluate.')
         explain_func = self.explainer.attribute if isinstance(self.explainer, Explainer) else self.explainer
         if attributions is None:
-            attributions = explain_func(inputs, targets)
-            # attributions = self.explainer.attribute(inputs, targets)
+            attributions = self._postprocess(explain_func(inputs, targets))
         attributions = attributions.to(self.device)
         evaluations = []
         for inp, target, attr in zip(inputs, targets, attributions):
@@ -68,14 +67,22 @@ class Sensitivity(Metric):
             )
             perturbed += noise
             # Get perturbed attribution results
-            perturbed_attr = explain_func(
+            perturbed_attr = self._postprocess(explain_func(
                 perturbed.to(self.device),
                 target.repeat(self.n_iter),
-            )
+            ))
             # Get maximum of the difference between the perturbed attribution and the original attribution
             attr_norm = torch.linalg.norm(attr).to(self.device)
             attr_diff = attr.to(self.device) - perturbed_attr.to(self.device)
             sens = max([torch.linalg.norm(diff)/attr_norm for diff in attr_diff])
             evaluations.append(sens)
         return torch.stack(evaluations).to(self.device)
+
+    def _postprocess(self, attributions: torch.Tensor) -> torch.Tensor:
+        # Attributions given to the metric by an experiment are postprocessed.
+        # The attributions of the perturbed inputs are postprocessed the same
+        # way, so that the two are comparable.
+        if self.postprocessor is None:
+            return attributions
+        return self.postprocessor(attributions)
 

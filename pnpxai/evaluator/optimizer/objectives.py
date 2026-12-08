@@ -163,7 +163,7 @@ class Objective:
             return float('nan')
 
         postprocessed = format_out_tuple_if_single(postprocessed)
-        metric = self.metric.set_explainer(explainer)
+        metric = self.metric.set_explainer(explainer).set_postprocessor(postprocessor)
         evals = format_into_tuple(
             metric.evaluate(self.inputs, self.targets, postprocessed)
         )

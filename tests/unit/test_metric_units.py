@@ -62,6 +62,17 @@ class TestMetricBase:
         with pytest.raises(AssertionError, match="same model"):
             Complexity(model).set_explainer(other)
 
+    def test_set_postprocessor_returns_a_bound_copy(self, model):
+        metric = Complexity(model)
+
+        def postprocessor(attributions):
+            return attributions.sum(1)
+
+        bound = metric.set_postprocessor(postprocessor)
+
+        assert bound is not metric
+        assert bound.postprocessor is postprocessor and metric.postprocessor is None
+
     def test_set_kwargs_changes_the_metric_in_place(self, model):
         metric = Complexity(model, n_bins=10)
         assert metric.set_kwargs(n_bins=4) is metric
@@ -224,6 +235,31 @@ class TestSensitivity:
         )
         norm = inputs[0].norm()
         assert ((scores > 0) & (scores <= 0.1 * math.sqrt(3 * 8 * 8) / norm + 1e-6)).all()
+
+    def test_explanations_of_perturbed_inputs_are_postprocessed(self, model, inputs, targets):
+        # The given map is pooled over the channels, as an experiment gives it.
+        def explain(batch, _targets):
+            return torch.ones_like(batch)
+
+        metric = Sensitivity(model, explain).set_postprocessor(lambda attrs: attrs.sum(1))
+        scores = metric.evaluate(inputs, targets, torch.full((2, 8, 8), 3.0))
+
+        assert torch.equal(scores, torch.zeros(2))
+
+    def test_its_own_first_explanation_is_postprocessed_as_well(self, model, inputs, targets):
+        shapes = []
+
+        def explain(batch, _targets):
+            return torch.ones_like(batch)
+
+        def postprocessor(attributions):
+            shapes.append(tuple(attributions.shape))
+            return attributions.sum(1)
+
+        metric = Sensitivity(model, explain, n_iter=4).set_postprocessor(postprocessor)
+
+        assert torch.equal(metric.evaluate(inputs, targets), torch.zeros(2))
+        assert shapes == [(2, 3, 8, 8), (4, 3, 8, 8), (4, 3, 8, 8)]
 
     def test_warns_when_no_explainer_is_set(self, model, inputs, targets):
         with pytest.warns(UserWarning, match="explainer is not provided"):

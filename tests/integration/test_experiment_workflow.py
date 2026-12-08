@@ -345,12 +345,6 @@ class TestKnownDefects:
         experiment.predict_batch(data_ids)
         assert len(experiment.get_targets_flattened(data_ids)) == 6
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="Known defect: Sensitivity compares the post-processed map with the raw "
-        "attributions of the perturbed inputs, so pooling alone looks like a change.",
-    )
     def test_a_constant_explanation_is_not_sensitive_after_pooling(self, model, loader):
         experiment = make_experiment(
             model, loader, explainers=[ConstantExplainer(model)], metrics=[Sensitivity(model)]

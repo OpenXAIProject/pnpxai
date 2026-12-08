@@ -298,9 +298,10 @@ class Experiment(Observable):
             postprocessed = self.postprocess_batch(
                 data_ids_eval, explainer_id, postprocessor_id)
             explainer = self.manager.get_explainer_by_id(explainer_id)
+            postprocessor = self.manager.get_postprocessor_by_id(postprocessor_id)
             metric = self.manager.get_metric_by_id(metric_id)
-            evaluations = metric.set_explainer(explainer).evaluate(
-                inputs, targets, postprocessed)
+            metric = metric.set_explainer(explainer).set_postprocessor(postprocessor)
+            evaluations = metric.evaluate(inputs, targets, postprocessed)
             self.manager.cache_evaluations(
                 explainer_id, postprocessor_id, metric_id,
                 data_ids_eval, evaluations

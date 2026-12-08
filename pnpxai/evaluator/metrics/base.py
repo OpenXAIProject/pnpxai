@@ -21,6 +21,7 @@ NON_DISPLAYED_ATTRS = [
     "device",
     "prob_fn",
     "pred_fn",
+    "postprocessor",
 ]
 
 
@@ -45,6 +46,7 @@ class Metric(ABC):
     ):
         self.model = model.eval()  # Set the model to evaluation mode
         self.explainer = explainer
+        self.postprocessor = None
         self.device = next(
             model.parameters()
         ).device  # Determine the device used by the model
@@ -81,6 +83,16 @@ class Metric(ABC):
         assert self.model is explainer.model, "Must have same model of metric."
         clone = self.copy()
         clone.explainer = explainer
+        return clone
+
+    def set_postprocessor(self, postprocessor):
+        """
+        Sets the postprocessor of the attributions given to the metric. A metric that
+        explains again, such as `Sensitivity`, applies it to its own explanations, so
+        that they are comparable with the attributions it was given.
+        """
+        clone = self.copy()
+        clone.postprocessor = postprocessor
         return clone
 
     def set_kwargs(self, **kwargs):
