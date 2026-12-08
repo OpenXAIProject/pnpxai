@@ -61,8 +61,10 @@ class RAP(Explainer):
             DataSource: RAP attributions.
         """
         outputs = self.method.run(inputs)
-        preds = self.compute_pred(outputs)
-        relprop = self.method.relprop(preds)
+        # one target per sample, or a single target for the whole batch
+        targets = torch.as_tensor(targets, device=outputs.device).expand(len(outputs))
+        relevance = nn.functional.one_hot(targets, outputs.shape[-1]).to(outputs.dtype)
+        relprop = self.method.relprop(relevance)
         return map_recursive(relprop, lambda rel: rel.detach())
 
     def format_outputs_for_visualization(

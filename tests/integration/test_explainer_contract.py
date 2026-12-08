@@ -176,11 +176,7 @@ def test_stochastic_explainers_depend_on_the_seed(explainer_type, model, images,
     assert not torch.equal(first, second)
 
 
-@with_known_defects(
-    CNN_EXPLAINERS,
-    affected=(RAP,),
-    reason="Known defect: RAP explains the predicted class and ignores the targets argument.",
-)
+@pytest.mark.parametrize("explainer_type", CNN_EXPLAINERS, ids=name_of)
 def test_the_explanation_depends_on_the_target(explainer_type, model, images):
     explainer = explainer_type(model)
     torch.manual_seed(3)
