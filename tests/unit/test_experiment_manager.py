@@ -265,12 +265,6 @@ class TestCachedEvaluations:
         _, data_ids = manager.get_data_to_process_for_metric(0, 0, 0)
         assert data_ids == [3, 4, 5]
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="Known defect: save_evaluations passes the metric and post-processor "
-        "ids to the cache in swapped order.",
-    )
     def test_save_evaluations_can_be_read_back_with_the_same_ids(self, manager, loader):
         batches = [torch.zeros(4), torch.ones(2)]
         manager.save_evaluations(

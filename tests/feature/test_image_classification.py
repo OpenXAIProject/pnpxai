@@ -297,12 +297,6 @@ class TestOptimize:
         assert added == len(RECOMMENDED_FOR_CNN)
         assert experiment.explain_batch(DATA_IDS, added).shape == (4, 3, 16, 16)
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=KeyError,
-        reason="Known defect: optimize() reads predictions from the cache, so the README "
-        "quick start, which calls it first, fails unless predict_batch or run_batch ran before.",
-    )
     def test_optimize_works_as_the_first_call_like_in_the_readme(self, experiment):
         optimized = experiment.optimize(
             data_ids=range(4),

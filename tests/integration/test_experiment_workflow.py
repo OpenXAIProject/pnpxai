@@ -240,12 +240,6 @@ class TestStages:
         assert torch.equal(explanations, images[:2] * 2.0)
         assert model.n_samples_seen == 0
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=KeyError,
-        reason="Known defect: explain_batch reads predictions from the cache "
-        "and fails unless predict_batch has run for the same samples.",
-    )
     def test_explaining_predictions_runs_the_model_when_needed(self, experiment, images):
         explanations = experiment.explain_batch([0, 1], explainer_id=0)
         assert torch.equal(explanations, images[:2] * 2.0)
@@ -311,47 +305,41 @@ class TestFlattenedResults:
 
 
 class TestKnownDefects:
-    @pytest.mark.xfail(
-        strict=True,
-        raises=TypeError,
-        reason="Known defect: run_batch passes data_ids to manager.get_data_ids(), "
-        "which takes no argument, so the documented default data_ids=None fails.",
-    )
     def test_run_batch_without_data_ids_uses_every_sample(self, experiment):
         result = experiment.run_batch(0, 0, 0)
         assert result["evaluation"].shape == (N_SAMPLES,)
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AttributeError,
-        reason="Known defect: without a label_extractor the experiment falls back to "
-        "the target extractor, which calls argmax on the whole batch.",
-    )
     def test_labels_default_to_the_last_element_of_a_batch(self, model, loader, labels):
         experiment = make_experiment(model, loader, label_extractor=None)
         result = experiment.run_batch(0, 0, 0, data_ids=[0, 1])
         assert torch.equal(result["labels"], labels[:2])
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AttributeError,
-        reason="Known defect: get_explainers_ranks assumes tensors where the cache "
-        "holds tuples, and calls a method that does not exist.",
-    )
-    def test_explainers_can_be_ranked_by_their_evaluations(self, experiment):
-        for explainer_id in (0, 1):
-            experiment.run_batch(explainer_id, 0, 0, data_ids=[0, 1, 2])
+    def test_explainers_can_be_ranked_by_their_evaluations(self, model, loader):
+        # Complexity is better when lower, so the explainer with the lower
+        # score on a sample gets rank 0 for it.
+        experiment = make_experiment(model, loader, metrics=[Complexity(model)])
+        data_ids = list(range(N_SAMPLES))
+        scores = torch.stack([
+            experiment.run_batch(explainer_id, 0, 0, data_ids)["evaluation"]
+            for explainer_id in (0, 1)
+        ])
 
         ranks = experiment.get_explainers_ranks()
 
-        assert ranks is not None and len(ranks) == 2
+        assert torch.equal(torch.tensor(ranks), scores.argsort(0).argsort(0))
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="Known defect: get_targets_flattened treats the targets of all requested "
-        "samples as one batch and fails when they span several batches.",
-    )
+    def test_ranks_use_the_evaluations_of_the_chosen_post_processor(self, model, loader):
+        experiment = make_experiment(model, loader, metrics=[Complexity(model)])
+        data_ids = list(range(N_SAMPLES))
+        scores = torch.stack([
+            experiment.run_batch(explainer_id, 1, 0, data_ids)["evaluation"]
+            for explainer_id in (0, 1)
+        ])
+
+        ranks = experiment.get_explainers_ranks(postprocessor_id=1)
+
+        assert torch.equal(torch.tensor(ranks), scores.argsort(0).argsort(0))
+
     def test_targets_of_several_batches_are_listed_per_sample(self, experiment):
         data_ids = [0, 1, 2, 3, 4, 5]
         experiment.predict_batch(data_ids)
