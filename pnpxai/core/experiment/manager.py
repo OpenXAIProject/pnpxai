@@ -2,7 +2,7 @@ from typing import Any, List, Optional, Sequence, Union, Type, Tuple, Callable
 
 import torch
 from torch import Tensor
-from torch.utils.data import DataLoader, Subset, Dataset
+from torch.utils.data import DataLoader, Subset, Dataset, default_collate
 
 from pnpxai.core.experiment.cache import ExperimentCache
 from pnpxai.core._types import DataSource
@@ -120,9 +120,8 @@ class ExperimentManager:
 
     ###
     def get_data_by_id(self, data_id: int):
-        data = self._data.dataset[data_id]
-        data = self._data.collate_fn([data])
-        return tuple(d.squeeze(0) for d in data)
+        data = self._collate_fn([self._dataset[data_id]])
+        return tuple(d.squeeze(0) for d in format_into_tuple(data))
 
     def get_output_by_id(self, data_id: int):
         return self._cache.get_output(data_id)
@@ -159,8 +158,8 @@ class ExperimentManager:
         self,
         data_ids: List[int],
     ):
-        batch = [self._data.dataset[idx] for idx in data_ids]
-        batch = self._data.collate_fn(batch)
+        batch = [self._dataset[idx] for idx in data_ids]
+        batch = self._collate_fn(batch)
         return batch
 
     def batch_outputs_by_ids(self, data_ids: List[int]):
@@ -421,8 +420,18 @@ class ExperimentManager:
         return isinstance(self._data, DataLoader) and self._data.batch_size is not None
 
     @property
+    def _dataset(self):
+        # Samples are read one by one: from the dataset of a loader, or from
+        # the data itself when it is a dataset, a tensor or a sequence.
+        return self._data.dataset if isinstance(self._data, DataLoader) else self._data
+
+    @property
+    def _collate_fn(self) -> Callable:
+        return self._data.collate_fn if isinstance(self._data, DataLoader) else default_collate
+
+    @property
     def _all_data_len(self):
-        return len(self._data.dataset if isinstance(self._data, DataLoader) else self._data)
+        return len(self._dataset)
 
     @property
     def _all_data_ids(self):

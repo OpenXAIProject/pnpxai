@@ -9,7 +9,6 @@ import torch
 from torch.utils.data import DataLoader, Subset, TensorDataset
 
 from pnpxai.core.experiment.manager import ExperimentManager
-from pnpxai.utils import format_into_tuple
 
 N_SAMPLES = 6
 
@@ -147,19 +146,28 @@ class TestOtherDataSources:
 
         assert len(subset) == 2 and torch.equal(subset[0], inputs[4])
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AttributeError,
-        reason="Known defect: data is declared as a DataSource, which allows a tensor, "
-        "but collating samples reads data.dataset and data.collate_fn, which only a "
-        "DataLoader has.",
-    )
     def test_samples_of_a_tensor_can_be_collated(self, inputs):
         manager = ExperimentManager(inputs)
 
-        (batch, *_) = format_into_tuple(manager.batch_data_by_ids([4, 0]))
+        assert torch.equal(manager.batch_data_by_ids([4, 0]), inputs[[4, 0]])
 
-        assert torch.equal(batch, inputs[[4, 0]])
+    @pytest.mark.parametrize("as_list", [False, True], ids=["dataset", "list"])
+    def test_labelled_samples_can_be_collated(self, inputs, labels, as_list):
+        dataset = TensorDataset(inputs, labels)
+        manager = ExperimentManager(list(dataset) if as_list else dataset)
+
+        batch_inputs, batch_labels = manager.batch_data_by_ids([4, 0])
+
+        assert torch.equal(batch_inputs, inputs[[4, 0]])
+        assert torch.equal(batch_labels, labels[[4, 0]])
+
+    def test_one_sample_of_a_tensor_keeps_its_shape(self):
+        # A single channel is part of the sample, not a batch to unpack.
+        inputs = torch.arange(6.0).view(3, 1, 2)
+
+        (sample,) = ExperimentManager(inputs).get_data_by_id(1)
+
+        assert torch.equal(sample, inputs[1])
 
 
 class TestCachedOutputs:

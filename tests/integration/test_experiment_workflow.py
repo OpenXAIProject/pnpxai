@@ -304,6 +304,43 @@ class TestFlattenedResults:
         assert [target.item() for target in targets] == result["targets"].tolist()
 
 
+class TestDataSources:
+    """``data`` may be a dataset, a list of samples or a tensor of inputs as well."""
+
+    DATA_IDS = [4, 1]
+
+    @pytest.mark.parametrize("as_list", [False, True], ids=["dataset", "list"])
+    def test_labelled_samples_give_the_results_of_their_loader(
+        self, model, loader, experiment, as_list
+    ):
+        data = list(loader.dataset) if as_list else loader.dataset
+        expected = experiment.run_batch(1, 0, 0, self.DATA_IDS)
+
+        result = make_experiment(model, data).run_batch(1, 0, 0, self.DATA_IDS)
+
+        for key in ("inputs", "labels", "outputs", "targets", "explanation", "evaluation"):
+            assert torch.equal(result[key], expected[key])
+
+    def test_a_tensor_of_inputs_gives_the_results_of_a_loader(self, model, images, experiment):
+        expected = experiment.run_batch(1, 0, 0, self.DATA_IDS)
+        from_tensor = make_experiment(
+            model,
+            images,
+            input_extractor=lambda batch: batch,
+            label_extractor=lambda batch: None,
+        )
+
+        result = from_tensor.run_batch(1, 0, 0, self.DATA_IDS)
+
+        assert result["labels"] is None
+        for key in ("inputs", "outputs", "targets", "explanation", "evaluation"):
+            assert torch.equal(result[key], expected[key])
+
+    def test_every_sample_of_a_tensor_is_used_by_default(self, model, images):
+        experiment = make_experiment(model, images, input_extractor=lambda batch: batch)
+        assert experiment.run_batch(0, 0, 0)["evaluation"].shape == (N_SAMPLES,)
+
+
 class TestKnownDefects:
     def test_run_batch_without_data_ids_uses_every_sample(self, experiment):
         result = experiment.run_batch(0, 0, 0)
