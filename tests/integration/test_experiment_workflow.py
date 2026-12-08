@@ -114,6 +114,10 @@ class TestRunBatch:
         assert torch.allclose(result["outputs"], model(images[data_ids]), atol=1e-6)
         assert torch.equal(result["targets"], result["outputs"].argmax(-1))
 
+    def test_run_batch_without_data_ids_uses_every_sample(self, experiment):
+        result = experiment.run_batch(0, 0, 0)
+        assert result["evaluation"].shape == (N_SAMPLES,)
+
     def test_each_stage_feeds_the_next(self, experiment, model):
         result = experiment.run_batch(0, 0, 0, data_ids=[0, 1, 2])
 
@@ -147,6 +151,11 @@ class TestRunBatch:
         )
         result = experiment.run_batch(0, 0, 0, data_ids=[0, 1, 2, 3])
         assert torch.equal(result["targets"], result["outputs"].argmin(-1))
+
+    def test_labels_default_to_the_last_element_of_a_batch(self, model, loader, labels):
+        experiment = make_experiment(model, loader, label_extractor=None)
+        result = experiment.run_batch(0, 0, 0, data_ids=[0, 1])
+        assert torch.equal(result["labels"], labels[:2])
 
     def test_different_post_processors_give_different_maps(self, experiment):
         pooled_positive = experiment.run_batch(1, 0, 0, data_ids=[0, 1])["postprocessed"]
@@ -303,6 +312,11 @@ class TestFlattenedResults:
 
         assert [target.item() for target in targets] == result["targets"].tolist()
 
+    def test_targets_of_several_batches_are_listed_per_sample(self, experiment):
+        data_ids = [0, 1, 2, 3, 4, 5]
+        experiment.predict_batch(data_ids)
+        assert len(experiment.get_targets_flattened(data_ids)) == 6
+
 
 class TestDataSources:
     """``data`` may be a dataset, a list of samples or a tensor of inputs as well."""
@@ -341,16 +355,7 @@ class TestDataSources:
         assert experiment.run_batch(0, 0, 0)["evaluation"].shape == (N_SAMPLES,)
 
 
-class TestKnownDefects:
-    def test_run_batch_without_data_ids_uses_every_sample(self, experiment):
-        result = experiment.run_batch(0, 0, 0)
-        assert result["evaluation"].shape == (N_SAMPLES,)
-
-    def test_labels_default_to_the_last_element_of_a_batch(self, model, loader, labels):
-        experiment = make_experiment(model, loader, label_extractor=None)
-        result = experiment.run_batch(0, 0, 0, data_ids=[0, 1])
-        assert torch.equal(result["labels"], labels[:2])
-
+class TestRanks:
     def test_explainers_can_be_ranked_by_their_evaluations(self, model, loader):
         # Complexity is better when lower, so the explainer with the lower
         # score on a sample gets rank 0 for it.
@@ -377,10 +382,11 @@ class TestKnownDefects:
 
         assert torch.equal(torch.tensor(ranks), scores.argsort(0).argsort(0))
 
-    def test_targets_of_several_batches_are_listed_per_sample(self, experiment):
-        data_ids = [0, 1, 2, 3, 4, 5]
-        experiment.predict_batch(data_ids)
-        assert len(experiment.get_targets_flattened(data_ids)) == 6
+
+class TestSensitivity:
+    """Sensitivity explains noisy copies of every sample. It is given the
+    post-processor of the experiment, so that it compares like with like.
+    """
 
     def test_a_constant_explanation_is_not_sensitive_after_pooling(self, model, loader):
         experiment = make_experiment(

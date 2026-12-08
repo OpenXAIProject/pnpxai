@@ -59,16 +59,16 @@ change of library version does not require regenerating fixtures.
 
 ## Known defects
 
-Some tests describe behaviour that pnpxai does not have yet. They are marked
+When a test uncovers a defect that is not fixed in the same change, keep the
+test, let it assert the correct behaviour, not the current one, and mark it
 
 ```python
 @pytest.mark.xfail(strict=True, raises=<the error seen today>, reason="Known defect: ...")
 ```
 
-and assert the correct behaviour, not the current one. Such a test is reported
-as `xfailed` and does not fail the run. Because the mark is strict, the test
-fails as soon as the defect is fixed; remove the mark in the same change, and
-the test then guards the fix.
+Such a test is reported as `xfailed` and does not fail the run. Because the
+mark is strict, the test fails as soon as the defect is fixed; remove the mark
+in the same change, and the test then guards the fix.
 
 List the known defects with their reasons:
 
