@@ -167,12 +167,6 @@ class TestMultivariateSeries:
         assert result["evaluation"].isfinite().all()
 
     @pytest.mark.parametrize("name", SAMPLING_BASED)
-    @pytest.mark.xfail(
-        strict=True,
-        raises=RuntimeError,
-        reason="Known defect: the default time-series feature mask is built for one "
-        "channel, so LIME and KernelSHAP fail on multivariate series.",
-    )
     def test_sampling_explainers_handle_several_channels(self, experiment, name):
         result = experiment.run_batch(
             explainer_id(experiment, name), 0, metric_id(experiment, AbPC), DATA_IDS

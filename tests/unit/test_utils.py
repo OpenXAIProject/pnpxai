@@ -181,11 +181,6 @@ class TestLinearFromParams:
         assert torch.allclose(layer(inputs), inputs @ weight.T + bias)
         assert (layer.in_features, layer.out_features) == (3, 2)
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AttributeError,
-        reason="Known defect: linear_from_params assigns the bias even when none is given.",
-    )
     def test_bias_is_optional(self):
         weight = torch.randn(2, 3)
         layer = utils.linear_from_params(weight)

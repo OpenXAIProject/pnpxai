@@ -65,11 +65,6 @@ class TestImageSegmenters:
             for name in segmenter.get_tunables():
                 assert hasattr(segmenter, name)
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="Known defect: Felzenszwalb ignores min_size and always passes 50.",
-    )
     def test_felzenszwalb_uses_min_size(self, images):
         # With 256 pixels, a minimum size of 250 leaves room for one segment.
         mask = Felzenszwalb(min_size=250)(images[:1])
@@ -94,14 +89,9 @@ class TestSequenceMasks:
         with pytest.raises(Exception, match="Unsupported number of dimensions"):
             NoMaskAdaptive()(torch.zeros(2, 3, 4, 4))
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=RuntimeError,
-        reason="Known defect: NoMask2d builds its mask for one channel and fails on more.",
-    )
-    def test_no_mask_2d_supports_several_channels(self):
+    def test_no_mask_2d_gives_every_element_of_several_channels_its_own_feature(self):
         mask = NoMask2d()(torch.zeros(3, 2, 5))
-        assert mask.shape == (3, 2, 5)
+        assert torch.equal(mask, torch.arange(10).view(2, 5).expand(3, 2, 5))
 
 
 class TestFromMethod:

@@ -96,7 +96,8 @@ def linear_from_params(weight: Tensor, bias: Optional[Tensor] = None) -> nn.Line
     layer = nn.Linear(weight.shape[1], weight.shape[0], bias=bias is not None)
     with torch.no_grad():
         layer.weight.data = weight
-        layer.bias.data = bias
+        if bias is not None:
+            layer.bias.data = bias
 
     return layer
 

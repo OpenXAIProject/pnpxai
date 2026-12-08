@@ -81,6 +81,7 @@ class Felzenszwalb(FeatureMaskFunction):
         super().__init__()
         self.scale = scale
         self.sigma = sigma
+        self.min_size = min_size
 
     def __call__(self, inputs: torch.Tensor):
         return self._skseg_for_tensor(
@@ -88,7 +89,7 @@ class Felzenszwalb(FeatureMaskFunction):
             inputs,
             scale=self.scale,
             sigma=self.sigma,
-            min_size=50,
+            min_size=self.min_size,
         )
 
     def get_tunables(self):
@@ -207,8 +208,8 @@ class NoMask2d(FeatureMaskFunction):
 
     def __call__(self, inputs):
         bsz, channel, seq_len = inputs.size()
-        seq_masks = torch.arange(seq_len).repeat(bsz).view(bsz, channel, seq_len)
-        return seq_masks.to(inputs.device)
+        seq_masks = torch.arange(channel * seq_len).view(1, channel, seq_len)
+        return seq_masks.repeat(bsz, 1, 1).to(inputs.device)
 
 
 class NoMaskAdaptive(FeatureMaskFunction):
