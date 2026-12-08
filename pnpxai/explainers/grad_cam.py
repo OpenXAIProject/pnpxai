@@ -8,6 +8,8 @@ from pnpxai.explainers.base import Explainer
 from pnpxai.explainers.utils import find_cam_target_layer
 from pnpxai.explainers.errors import NoCamTargetLayerAndNotTraceableError
 
+IMAGE_INTERPOLATE_MODES = ("bilinear", "bicubic")
+
 
 class GradCam(Explainer):
     """
@@ -80,12 +82,22 @@ class GradCam(Explainer):
             additional_forward_args=additional_forward_args,
             attr_dim_summation=True,
         )
+        upsampled = self._upsample(attrs, forward_args[0].shape[2:])
+        return upsampled.detach()
+
+    def _upsample(self, attrs: Tensor, size: Tuple[int, ...]) -> Tensor:
+        # "bilinear" and "bicubic" are defined for images only. A series
+        # (batch, channel, length) is upsampled as an image of height one,
+        # so that these modes apply to it as well.
+        as_image = attrs.dim() == 3 and self.interpolate_mode in IMAGE_INTERPOLATE_MODES
+        if as_image:
+            attrs, size = attrs.unsqueeze(-2), (1, *size)
         upsampled = LayerAttribution.interpolate(
             layer_attribution=attrs,
-            interpolate_dims=forward_args[0].shape[2:],
+            interpolate_dims=size,
             interpolate_mode=self.interpolate_mode,
         )
-        return upsampled.detach()
+        return upsampled.squeeze(-2) if as_image else upsampled
 
     def get_tunables(self) -> Dict[str, Tuple[type, dict]]:
         """
