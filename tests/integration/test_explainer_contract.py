@@ -191,53 +191,21 @@ def test_the_explanation_depends_on_the_target(explainer_type, model, images):
     assert not torch.allclose(for_class_0, for_class_1)
 
 
-@with_known_defects(
-    CNN_EXPLAINERS,
-    affected=(GradCam, GuidedGradCam, GradientXInput, RAP),
-    reason="Known defect: the returned attributions are still attached to the autograd graph.",
-)
+@pytest.mark.parametrize("explainer_type", CNN_EXPLAINERS, ids=name_of)
 def test_attributions_are_detached(explainer_type, model, images, targets):
     assert not explainer_type(model).attribute(images, targets).requires_grad
 
 
-@with_known_defects(
-    CNN_EXPLAINERS,
-    affected=(IntegratedGradients,),
-    reason="Known defect: IntegratedGradients returns float64 maps for float32 inputs.",
-)
+@pytest.mark.parametrize("explainer_type", CNN_EXPLAINERS, ids=name_of)
 def test_attributions_keep_the_input_dtype(explainer_type, model, images, targets):
     assert explainer_type(model).attribute(images, targets).dtype == images.dtype
 
 
-CAM_EXPLAINERS = (GradCam, GuidedGradCam)
-GRAD_CAM_IGNORES_ITS_LAYER = (
-    "Known defect: GradCam.attribute searches for the target layer itself instead of "
-    "reading its layer property, so set_target_layer has no effect and a model "
-    "without a convolution does not get the explanatory error."
-)
-
-
+@pytest.mark.parametrize("explainer_type", [GradCam, GuidedGradCam], ids=name_of)
 class TestCamTargetLayer:
-    @pytest.mark.parametrize(
-        "explainer_type",
-        [
-            pytest.param(
-                GradCam,
-                marks=pytest.mark.xfail(
-                    strict=True,
-                    raises=NoCamTargetLayerAndNotTraceableError,
-                    reason="Known defect: GradCam never initialises the attribute behind "
-                    "its layer property, so reading the property always fails.",
-                ),
-            ),
-            GuidedGradCam,
-        ],
-        ids=name_of,
-    )
     def test_defaults_to_the_layer_before_the_last_pool(self, explainer_type, model):
         assert explainer_type(model).layer is model.relu2
 
-    @with_known_defects(CAM_EXPLAINERS, affected=(GradCam,), reason=GRAD_CAM_IGNORES_ITS_LAYER)
     def test_a_layer_set_by_the_user_changes_the_explanation(
         self, explainer_type, model, images, targets
     ):
@@ -249,18 +217,12 @@ class TestCamTargetLayer:
             earlier.attribute(images, targets), explainer.attribute(images, targets)
         )
 
-    @with_known_defects(CAM_EXPLAINERS, affected=(GradCam,), reason=GRAD_CAM_IGNORES_ITS_LAYER)
     def test_a_model_without_convolution_is_told_to_set_the_layer(self, explainer_type):
         flat_model = linear_classifier().eval()
         inputs, targets = torch.randn(2, 3, 8, 8), torch.tensor([0, 1])
 
         with pytest.raises(NoCamTargetLayerAndNotTraceableError):
-            try:
-                explainer_type(flat_model).attribute(inputs, targets)
-            except StopIteration:
-                # Re-raised as an assertion: a StopIteration that leaves a test
-                # breaks the generators pytest runs the test in.
-                raise AssertionError("a bare StopIteration left the explainer") from None
+            explainer_type(flat_model).attribute(inputs, targets)
 
 
 @pytest.mark.parametrize("explainer_type", sorted(TUNED, key=name_of), ids=name_of)

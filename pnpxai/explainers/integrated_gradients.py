@@ -6,7 +6,7 @@ from captum.attr import IntegratedGradients as CaptumIntegratedGradients
 from captum.attr import LayerIntegratedGradients as CaptumLayerIntegratedGradients
 
 from pnpxai.core.detector.types import Linear, Convolution, Attention
-from pnpxai.utils import format_into_tuple, format_out_tuple_if_single
+from pnpxai.utils import format_into_tuple, format_out_tuple_if_single, map_recursive
 from pnpxai.explainers.utils.baselines import BaselineMethodOrFunction, BaselineFunction
 from pnpxai.explainers.base import Explainer
 from pnpxai.explainers.utils import captum_wrap_model_input
@@ -100,6 +100,9 @@ class IntegratedGradients(Explainer):
             additional_forward_args=additional_forward_args,
             n_steps=self.n_steps,
         )
+        # Captum accumulates the steps in double precision.
+        dtype = next(self.model.parameters()).dtype
+        attrs = map_recursive(attrs, lambda attr: attr.to(dtype))
         if isinstance(attrs, tuple):
             attrs = format_out_tuple_if_single(attrs)
         return attrs

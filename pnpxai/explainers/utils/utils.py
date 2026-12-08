@@ -14,8 +14,11 @@ from pnpxai.core.detector.types import Convolution, Pool
 def find_cam_target_layer(model: nn.Module) -> nn.Module:
     traced_model = symbolic_trace(model)
     last_conv_node = next(
-        node for node in reversed(traced_model.graph.nodes)
-        if isinstance(get_target_module_of(node), Convolution)
+        (
+            node for node in reversed(traced_model.graph.nodes)
+            if isinstance(get_target_module_of(node), Convolution)
+        ),
+        None,
     )
     if last_conv_node is None:
         return

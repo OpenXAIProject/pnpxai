@@ -84,11 +84,10 @@ class GradientXInput(Explainer):
             target=targets,
             additional_forward_args=additional_forward_args,
         )
-        if isinstance(attrs, list):
-            attrs = tuple(attrs)
-        if isinstance(attrs, tuple) and len(attrs) == 1:
-            attrs = attrs[0]
-        return attrs
+        if isinstance(attrs, (list, tuple)):
+            attrs = tuple(attr.detach() for attr in attrs)
+            return attrs[0] if len(attrs) == 1 else attrs
+        return attrs.detach()
 
 
 """

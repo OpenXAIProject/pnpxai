@@ -22,20 +22,8 @@ class TestFindCamTargetLayer:
         )
         assert helpers.find_cam_target_layer(model) is model[0]
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="Known defect: the search checks for a missing convolution, but next() "
-        "without a default raises StopIteration before that check is reached.",
-    )
     def test_returns_none_without_a_convolution(self):
-        try:
-            layer = helpers.find_cam_target_layer(linear_classifier())
-        except StopIteration:
-            # Re-raised as an assertion: a StopIteration that leaves a test
-            # breaks the generators pytest runs the test in.
-            raise AssertionError("StopIteration instead of None") from None
-        assert layer is None
+        assert helpers.find_cam_target_layer(linear_classifier()) is None
 
 
 class TestDefaultFeatureMasks:

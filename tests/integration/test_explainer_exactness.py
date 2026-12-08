@@ -197,12 +197,6 @@ class TestBiasFreeReluNetwork:
         absorbed = LRPUniformEpsilon(model, epsilon=1.0).attribute(images, predictions)
         assert (absorbed.flatten(1).sum(1).abs() < 1.0).all()
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=TypeError,
-        reason="Known defect: RAP multiplies by the bias of the classification head "
-        "without checking that the layer has one.",
-    )
     def test_rap_supports_a_head_without_bias(self, model, images, predictions):
         assert RAP(model).attribute(images, predictions).shape == images.shape
 

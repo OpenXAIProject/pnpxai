@@ -30,13 +30,18 @@ class GradCam(Explainer):
         self, model: nn.Module, interpolate_mode: str = "bilinear", **kwargs
     ) -> None:
         super().__init__(model, **kwargs)
+        self._layer = None
         self.interpolate_mode = interpolate_mode
 
     @property
     def layer(self):
+        if self._layer is not None:
+            return self._layer
         try:
-            return self._layer or find_cam_target_layer(self.model)
-        except:
+            layer = find_cam_target_layer(self.model)
+        except Exception:
+            layer = None
+        if layer is None:
             raise NoCamTargetLayerAndNotTraceableError(
                 'You did not set cam target layer and',
                 'it does not automatically determined.',
@@ -44,6 +49,7 @@ class GradCam(Explainer):
                 '`Explainer.set_target_layer(layer: nn.Module)`',
                 'before attribute.'
             )
+        return layer
 
     def set_target_layer(self, layer: nn.Module):
         return self.set_kwargs(_layer=layer)
@@ -66,8 +72,7 @@ class GradCam(Explainer):
         assert (
             len(forward_args) == 1
         ), "GradCam for multiple inputs is not supported yet."
-        layer = find_cam_target_layer(self.model)
-        explainer = LayerGradCam(forward_func=self.model, layer=layer)
+        explainer = LayerGradCam(forward_func=self.model, layer=self.layer)
 
         attrs = explainer.attribute(
             forward_args[0],
@@ -80,7 +85,7 @@ class GradCam(Explainer):
             interpolate_dims=forward_args[0].shape[2:],
             interpolate_mode=self.interpolate_mode,
         )
-        return upsampled
+        return upsampled.detach()
 
     def get_tunables(self) -> Dict[str, Tuple[type, dict]]:
         """
