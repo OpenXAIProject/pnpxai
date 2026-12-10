@@ -15,6 +15,7 @@ from pnpxai.explainers.lrp import (
     LRPEpsilonAlpha2Beta1,
 )
 from pnpxai.explainers.rap import RAP
+from pnpxai.explainers.ae import AE
 from pnpxai.explainers.kernel_shap import KernelShap
 from pnpxai.explainers.deep_lift_shap import DeepLiftShap
 from pnpxai.explainers.lime import Lime
@@ -26,6 +27,7 @@ from pnpxai.explainers.lear import LEAR
 from pnpxai.explainers.gfgp import Gfgp
 from pnpxai.explainers.mad_xai import MadXai
 from pnpxai.explainers.coiba import CoIBA
+from pnpxai.explainers.magig import MAGIG
 
 CAM_BASED_EXPLAINERS = [GradCam, GuidedGradCam]
 GRADIENT_BASED_EXPLAINERS = [
@@ -34,10 +36,14 @@ GRADIENT_BASED_EXPLAINERS = [
     SmoothGrad,
     VarGrad,
     IntegratedGradients,
+    MAGIG,
     LRPUniformEpsilon,
     LRPEpsilonPlus,
     LRPEpsilonGammaBox,
     LRPEpsilonAlpha2Beta1
+]
+RELEVANCE_BASED_EXPLAINERS = [
+    AE,
 ]
 PERTURBATION_BASED_EXPLAINERS = [
     KernelShap,
@@ -65,6 +71,7 @@ AVAILABLE_EXPLAINERS: Tuple[Explainer] = (
     LRPEpsilonGammaBox,
     LRPEpsilonAlpha2Beta1,
     RAP,
+    AE,
     KernelShap,
     Lime,
     Gfgp,
