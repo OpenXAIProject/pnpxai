@@ -42,6 +42,7 @@ from pnpxai.explainers import (
     KernelShap,
     Lime,
     UCAG,
+    AE,
     AVAILABLE_EXPLAINERS
 )
 
@@ -298,6 +299,10 @@ class TimeSeriesModality(Modality):
     EXPLAINERS = tuple(
         explainer for explainer in AVAILABLE_EXPLAINERS
         if explainer is not UCAG
+    # AE propagates relevance through 2D image convolutions only
+    EXPLAINERS = tuple(
+        explainer for explainer in AVAILABLE_EXPLAINERS
+        if explainer is not AE
     )
 
     def __init__(
