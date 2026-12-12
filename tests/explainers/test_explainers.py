@@ -1,17 +1,14 @@
 from abc import abstractmethod
 import copy
+from types import SimpleNamespace
 import pytest
 import torch
 import torchvision
 from torch import nn
+from torch.utils.data import DataLoader, TensorDataset
 
 from pnpxai.core.modality import ImageModality, TextModality, TimeSeriesModality
 from pnpxai.core.recommender import XaiRecommender
-from torch.utils.data import DataLoader, TensorDataset
-from types import SimpleNamespace
-from torch import nn
-import copy
-
 from pnpxai.explainers import (
     GradCam,
     GuidedGradCam,
@@ -143,6 +140,32 @@ class TestUCAG(_TestExplainer):
     def test_attribute_matches_input(self, explainer):
         inputs = torch.randn(2, 3, 64, 64)
         attrs = explainer.attribute(inputs, torch.tensor([1, 2]))
+        assert attrs.shape == (2, 1, 64, 64)
+        assert attrs.dtype == inputs.dtype
+        assert attrs.isfinite().all() and attrs.min() >= 0 and attrs.max() <= 1
+
+    def test_attribute_is_independent_of_batch(self, explainer):
+        inputs = torch.randn(2, 3, 64, 64)
+        batched = explainer.attribute(inputs, 3)
+        single = torch.cat([explainer.attribute(x[None], 3) for x in inputs])
+        torch.testing.assert_close(batched, single)
+
+    def test_tunables(self, explainer, valid_input):
+        assert set(explainer.get_tunables()) == {"alpha", "num_units"}
+        tuned = explainer.set_kwargs(num_units=2)
+        assert not torch.allclose(tuned.attribute(valid_input, 0), explainer.attribute(valid_input, 0))
+
+    def test_recommended_like_cam_explainers(self, explainer_type, model):
+        assert explainer_type in ImageModality.EXPLAINERS
+        assert explainer_type not in TextModality.EXPLAINERS
+        assert explainer_type not in TimeSeriesModality.EXPLAINERS
+        recommender = XaiRecommender()
+        for network, expected in ((model, True), (_ConvAttention(), False)):
+            recommended = recommender.recommend(ImageModality(), network).explainers
+            assert (GradCam in recommended) is expected
+            assert (explainer_type in recommended) is expected
+
+
 class TestCoIBA(_TestExplainer):
     @pytest.fixture
     def explainer_type(self):
@@ -174,26 +197,6 @@ class TestCoIBA(_TestExplainer):
         assert attrs.dtype == inputs.dtype
         assert attrs.isfinite().all() and attrs.min() >= 0 and attrs.max() <= 1
 
-    def test_attribute_is_independent_of_batch(self, explainer):
-        inputs = torch.randn(2, 3, 64, 64)
-        batched = explainer.attribute(inputs, 3)
-        single = torch.cat([explainer.attribute(x[None], 3) for x in inputs])
-        torch.testing.assert_close(batched, single)
-
-    def test_tunables(self, explainer, valid_input):
-        assert set(explainer.get_tunables()) == {"alpha", "num_units"}
-        tuned = explainer.set_kwargs(num_units=2)
-        assert not torch.allclose(tuned.attribute(valid_input, 0), explainer.attribute(valid_input, 0))
-
-    def test_recommended_like_cam_explainers(self, explainer_type, model):
-        assert explainer_type in ImageModality.EXPLAINERS
-        assert explainer_type not in TextModality.EXPLAINERS
-        assert explainer_type not in TimeSeriesModality.EXPLAINERS
-        recommender = XaiRecommender()
-        for network, expected in ((model, True), (_ConvAttention(), False)):
-            recommended = recommender.recommend(ImageModality(), network).explainers
-            assert (GradCam in recommended) is expected
-            assert (explainer_type in recommended) is expected
     def test_attribute_is_independent_of_batch(self, resnet_explainer):
         inputs = torch.randn(2, 3, 64, 64)
         batched = resnet_explainer.attribute(inputs, 3)
@@ -227,6 +230,8 @@ class TestCoIBA(_TestExplainer):
         assert explainer_type not in AVAILABLE_EXPLAINERS
         for modality in (ImageModality, TextModality, TimeSeriesModality):
             assert explainer_type not in modality.EXPLAINERS
+
+
 class TestAE(_TestExplainer):
     @pytest.fixture
     def explainer_type(self):
