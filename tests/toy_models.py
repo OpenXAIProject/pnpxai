@@ -51,6 +51,17 @@ class CountingCNN(SmallCNN):
         return super().forward(x)
 
 
+class CheckingCNN(SmallCNN):
+    """A SmallCNN that checks its input first. A branch on the values of a
+    tensor is what ``torch.fx`` cannot trace.
+    """
+
+    def forward(self, x):
+        if not x.isfinite().all():
+            raise ValueError("The images contain values that are not finite.")
+        return super().forward(x)
+
+
 class DenseLayerCNN(nn.Module):
     """A dense layer as in DenseNet: ``norm1`` is registered right after
     ``conv0`` and ``norm_out`` right after ``conv2``, and both normalize a

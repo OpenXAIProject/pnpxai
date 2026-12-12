@@ -4,6 +4,7 @@ from typing import Dict, Sequence, Callable, Optional, Tuple, Set
 import warnings
 import torch
 from torch import nn, Tensor, fx
+from pnpxai.explainers.errors import ModelNotTraceableError
 from pnpxai.explainers.rap import rules
 from pnpxai.explainers.rap.rule_map import SUPPORTED_OPS
 from pnpxai.messages import get_message
@@ -14,7 +15,10 @@ class RelativeAttributePropagation():
 
     
     def __init__(self, model: nn.Module):
-        self._trace = fx.symbolic_trace(model)
+        try:
+            self._trace = fx.symbolic_trace(model)
+        except Exception as error:
+            raise ModelNotTraceableError("RAP", error) from error
         self._trace.eval()
         self.reset()
 

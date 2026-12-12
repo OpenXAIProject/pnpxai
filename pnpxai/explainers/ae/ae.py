@@ -16,6 +16,7 @@ from pnpxai.explainers.ae.rule_map import (
     reference_helper_rule,
 )
 from pnpxai.explainers.ae.rules.base import safe_divide
+from pnpxai.explainers.errors import ModelNotTraceableError
 
 
 def _block_activation(block, index):
@@ -102,7 +103,10 @@ class AttributionEquilibrium(fx.Interpreter):
         self.original_model = model
         self.original_layer = layer
         tracer = _Tracer()
-        traced = fx.GraphModule(model, tracer.trace(model))
+        try:
+            traced = fx.GraphModule(model, tracer.trace(model))
+        except Exception as error:
+            raise ModelNotTraceableError("AE", error) from error
         traced.eval()
         super().__init__(traced, garbage_collect_values=False)
         self._trace = traced

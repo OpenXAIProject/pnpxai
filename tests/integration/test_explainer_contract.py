@@ -28,8 +28,11 @@ from pnpxai.explainers import (
     UCAG,
     VarGrad,
 )
-from pnpxai.explainers.errors import NoCamTargetLayerAndNotTraceableError
-from tests.toy_models import SmallCNN, linear_classifier, n_hooks, quadrant_images
+from pnpxai.explainers.errors import (
+    ModelNotTraceableError,
+    NoCamTargetLayerAndNotTraceableError,
+)
+from tests.toy_models import CheckingCNN, SmallCNN, linear_classifier, n_hooks, quadrant_images
 
 # The explainers that the recommender offers for a convolutional image model.
 CNN_EXPLAINERS = (
@@ -208,6 +211,12 @@ class TestCamTargetLayer:
 
         with pytest.raises(NoCamTargetLayerAndNotTraceableError):
             explainer_type(flat_model).attribute(inputs, targets)
+
+
+@pytest.mark.parametrize("explainer_type", [AE, RAP], ids=name_of)
+def test_a_model_that_cannot_be_traced_is_named_as_the_problem(explainer_type):
+    with pytest.raises(ModelNotTraceableError, match=f"{name_of(explainer_type)} propagates"):
+        explainer_type(CheckingCNN().eval())
 
 
 @pytest.mark.parametrize("explainer_type", sorted(TUNED, key=name_of), ids=name_of)
