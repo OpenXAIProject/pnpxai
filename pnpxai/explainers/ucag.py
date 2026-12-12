@@ -5,6 +5,7 @@ Native implementation: https://github.com/KU-HJH/UCAG
 """
 
 import math
+import warnings
 
 import torch
 from torch import nn
@@ -25,7 +26,8 @@ class UCAG(Explainer):
             None enables CAM layer discovery.
         crop_size (int): Crop side at the reference input size of 224.
         num_units (int): Grid side; produces num_units ** 2 crops per image.
-        alpha (float): Crop enlargement factor.
+        alpha (float): Crop enlargement factor. A classifier that accepts one
+            input size only gets crops enlarged to that size.
         limit_batch_size (int): Maximum crops per forward/backward call.
         score (bool): Weight partial maps by exp(target softmax probability).
         **kwargs (Any): Forward-argument extractors accepted by Explainer.
@@ -94,16 +96,44 @@ class UCAG(Explainer):
             layer = find_cam_target_layer(self.model)
         if not isinstance(layer, nn.Module) or not any(layer is m for m in self.model.modules()):
             raise ValueError("Target layer must belong to the classifier")
+        sizes = self._crop_sizes(images)
         with torch.enable_grad():
-            return torch.cat([self._attribute_image(image[None], int(label), layer)
+            return torch.cat([self._attribute_image(image[None], int(label), layer, *sizes)
                               for image, label in zip(images, labels)]).detach()
 
-    def _attribute_image(self, image, target, layer):
-        height, width = image.shape[-2:]
+    def _crop_sizes(self, images):
+        """Return the size of a crop and the size to which it is enlarged."""
+        height, width = images.shape[-2:]
         ch, cw = int(self.crop_size * height / 224), int(self.crop_size * width / 224)
         uh, uw = int(ch * self.alpha), int(cw * self.alpha)
         if min(ch, cw, uh, uw) < 1 or ch > height or cw > width:
             raise ValueError("Crop and enlarged crop dimensions must be positive and fit the input")
+        if (uh, uw) != (height, width) and not self._accepts(images[:1], (uh, uw)):
+            # The input size is the one size such a classifier is known to accept.
+            warnings.warn(
+                f"UCAG enlarges its crops to the input size {height}x{width}, not to "
+                f"{uh}x{uw} as alpha={self.alpha} asks, because the classifier does not "
+                "accept that size."
+            )
+            uh, uw = height, width
+        return (ch, cw), (uh, uw)
+
+    def _accepts(self, image, size):
+        """Tell whether the classifier classifies an image of the given size."""
+        resized = F.interpolate(image, size, mode="bicubic", align_corners=False)
+        try:
+            with torch.no_grad():
+                result = self.model(resized)
+        except Exception:
+            # A classifier built for one input size fails in its own way, as on
+            # the width of a linear layer or the length of a position embedding.
+            return False
+        # A view to a fixed width does not fail: it changes the batch size.
+        return not isinstance(result, torch.Tensor) or result.shape[:1] == image.shape[:1]
+
+    def _attribute_image(self, image, target, layer, crop_size, enlarged_size):
+        height, width = image.shape[-2:]
+        (ch, cw), (uh, uw) = crop_size, enlarged_size
         n = self.num_units
         # Preserve the original implementation's integer spacing, including +2.
         sh, sw = (height - ch + 2) // (n - 1), (width - cw + 2) // (n - 1)

@@ -36,6 +36,9 @@ ROUTINE_WARNINGS = (
     "ignore:Minimum element in feature mask is not 0:UserWarning",
     "ignore:Multiple layers provided:UserWarning",
     "ignore:An input array is constant",
+    # The small CNN of the tests accepts one input size only. UCAG says so each
+    # time it explains that model; TestUCAGCropSize checks the warning itself.
+    "ignore:UCAG enlarges its crops to the input size:UserWarning",
 )
 
 

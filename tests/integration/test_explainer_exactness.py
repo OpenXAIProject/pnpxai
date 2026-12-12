@@ -7,6 +7,8 @@ LRP with a vanishing epsilon to gradient times input. These identities turn
 "it returns something" into "it returns the right thing".
 """
 
+import warnings
+
 import pytest
 import torch
 from torch import nn
@@ -25,6 +27,7 @@ from pnpxai.explainers import (
     RAP,
     SmoothGrad,
     TransformerAttribution,
+    UCAG,
     VarGrad,
 )
 from pnpxai.explainers.attentions.module_converters import default_attention_converters
@@ -302,6 +305,87 @@ class TestRAPOperations:
         with pytest.warns(UserWarning, match="could not propagate relevance"):
             with pytest.raises(NotImplementedError, match=f"operation '{operation}'"):
                 explainer.attribute(inputs, model(inputs).argmax(-1))
+
+
+class TestUCAGCropSize:
+    """UCAG explains crops of an image, which it enlarges by ``alpha``. With the
+    defaults a 16-pixel image gives 8-pixel crops, enlarged to 20 pixels.
+    """
+
+    @pytest.fixture
+    def images(self):
+        return quadrant_images(2)
+
+    @staticmethod
+    def sizes_given_to(model):
+        sizes = set()
+        model.register_forward_pre_hook(lambda module, args: sizes.add(tuple(args[0].shape[-2:])))
+        return sizes
+
+    def test_a_model_of_any_input_size_gets_the_enlargement_asked_for(self, images):
+        model = nn.Sequential(
+            nn.Conv2d(3, 4, 3, padding=1), nn.ReLU(), nn.AdaptiveAvgPool2d(1), nn.Flatten(),
+            nn.Linear(4, 3),
+        ).eval()
+        sizes = self.sizes_given_to(model)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            UCAG(model).attribute(images, 0)
+
+        assert sizes == {(20, 20)}
+
+    def test_a_model_of_one_input_size_gets_crops_of_that_size(self, images):
+        # The linear layer of SmallCNN fits 16-pixel images only.
+        model = SmallCNN().eval()
+        sizes = self.sizes_given_to(model)
+
+        with pytest.warns(UserWarning, match="input size 16x16, not to 20x20"):
+            attributions = UCAG(model).attribute(images, 0)
+
+        # The model is asked once whether it accepts the enlarged size.
+        assert sizes == {(20, 20), (16, 16)}
+        assert attributions.shape == (2, 1, 16, 16) and attributions.isfinite().all()
+        # An alpha of 2 enlarges the 8-pixel crops to the input size as well.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert torch.equal(attributions, UCAG(model, alpha=2.0).attribute(images, 0))
+
+    def test_a_view_to_a_fixed_width_counts_as_one_input_size(self, images):
+        class Viewed(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.conv = nn.Conv2d(3, 4, 1)
+                self.relu = nn.ReLU()
+                self.fc = nn.Linear(4 * 16 * 16, 3)
+
+            def forward(self, x):
+                return self.fc(self.relu(self.conv(x)).view(-1, 4 * 16 * 16))
+
+        # A 32-pixel crop holds four times the features of a 16-pixel image:
+        # the view does not fail and gives four samples for one crop.
+        model = Viewed().eval()
+        assert model(torch.zeros(1, 3, 32, 32)).shape == (4, 3)
+
+        with pytest.warns(UserWarning, match="input size 16x16, not to 32x32"):
+            attributions = UCAG(model, layer=model.relu, alpha=4.0).attribute(images, 0)
+
+        assert attributions.shape == (2, 1, 16, 16) and attributions.isfinite().all()
+
+    def test_the_error_of_a_model_that_fails_at_every_size_is_raised(self, images):
+        class Failing(nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.conv = nn.Conv2d(3, 4, 1)
+
+            def forward(self, x):
+                raise RuntimeError("this model fails")
+
+        model = Failing().eval()
+
+        with pytest.warns(UserWarning, match="does not accept that size"):
+            with pytest.raises(RuntimeError, match="this model fails"):
+                UCAG(model, layer=model.conv).attribute(images, 0)
 
 
 class TestIntegratedGradientsOnCNN:

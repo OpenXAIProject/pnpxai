@@ -10,6 +10,7 @@ import pytest
 import torch
 
 from pnpxai.explainers import (
+    AE,
     GradCam,
     Gradient,
     GradientXInput,
@@ -24,6 +25,7 @@ from pnpxai.explainers import (
     LRPUniformEpsilon,
     RAP,
     SmoothGrad,
+    UCAG,
     VarGrad,
 )
 from pnpxai.explainers.errors import NoCamTargetLayerAndNotTraceableError
@@ -43,6 +45,8 @@ CNN_EXPLAINERS = (
     LRPEpsilonGammaBox,
     LRPEpsilonAlpha2Beta1,
     RAP,
+    AE,
+    UCAG,
     KernelShap,
     Lime,
 )
@@ -62,6 +66,7 @@ TUNED = {
     LRPEpsilonAlpha2Beta1: {"epsilon": 0.5},
     KernelShap: {"n_samples": 10},
     Lime: {"n_samples": 10},
+    UCAG: {"num_units": 3},
 }
 
 
@@ -90,8 +95,8 @@ class TestEveryExplainer:
     def test_returns_one_finite_map_per_input(self, explainer_type, model, images, targets):
         attributions = explainer_type(model).attribute(images, targets)
 
-        # Grad-CAM gives one channel; the others attribute every input channel.
-        channels = 1 if explainer_type is GradCam else 3
+        # Grad-CAM and UCAG give one channel; the others attribute every input channel.
+        channels = 1 if explainer_type in (GradCam, UCAG) else 3
         assert attributions.shape == (4, channels, 16, 16)
         assert attributions.is_floating_point() and attributions.isfinite().all()
         assert attributions.device == images.device

@@ -132,7 +132,7 @@ AutoExplanation은 ResNet50에 UCAG를 추천한다. Grad-CAM과 마찬가지로
 ## 9. Limitations and failure modes
 
 - 입력은 부동소수점 NCHW 이미지 텐서 하나여야 한다. 추가 forward 인수는 `ValueError: UCAG does not support additional forward arguments`, `torch.inference_mode`는 `RuntimeError: UCAG requires autograd; disable torch.inference_mode`를 일으킨다.
-- 분류기는 확대한 부분 이미지(기본값과 224 × 224 입력에서 322 × 322)를 처리하고 `(batch, classes)` 로짓을 반환해야 한다. torchvision의 MaxViT처럼 입력 크기 제약이 있는 모델은 확대한 부분 이미지에서 실패한다.
+- 분류기는 `(batch, classes)` 로짓을 반환해야 한다. 기본값과 224 × 224 입력에서 확대한 부분 이미지는 322 × 322다. flatten 뒤에 linear 층이 오는 CNN처럼 한 가지 입력 크기만 받는 분류기에는 부분 이미지를 입력 크기로 확대하며, 이때 UCAG는 `alpha`가 그대로 적용되지 않았다고 경고한다.
 - `crop_size`는 224픽셀 입력 기준이며 입력 크기에 비례해 조정된다. 입력에 맞지 않는 부분 이미지는 `ValueError: Crop and enlarged crop dimensions must be positive and fit the input`을 일으킨다.
 - 이미지마다 확대 크기로 `num_units²`번의 forward·backward가 필요하다. 기본값에서는 322 × 322 부분 이미지 36개다. 메모리는 `limit_batch_size`에 비례해 늘어난다.
 - `layer=None`은 `find_cam_target_layer`로 모델 그래프를 탐색하며, transformer 그래프에서는 매우 오래 걸릴 수 있다. 일반 CNN이 아닌 모델에서는 `layer`를 명시한다.

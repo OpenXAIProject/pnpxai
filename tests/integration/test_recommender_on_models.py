@@ -12,7 +12,7 @@ from torch import nn
 from pnpxai import XaiRecommender, detect_model_architecture
 from pnpxai.core.detector.types import Attention, Convolution, Embedding, Linear, LSTM
 from pnpxai.core.modality import ImageModality, TextModality, TimeSeriesModality
-from pnpxai.explainers import Explainer, UCAG
+from pnpxai.explainers import Explainer
 from tests.toy_models import (
     SmallCNN,
     TinyTextNet,
@@ -100,22 +100,7 @@ def explain(explainer_type, model):
 
 
 @pytest.mark.parametrize(
-    "explainer_type",
-    [
-        pytest.param(
-            explainer,
-            id=explainer.__name__,
-            marks=pytest.mark.xfail(
-                strict=True,
-                raises=RuntimeError,
-                reason="Known defect: UCAG is recommended for every CNN, but it enlarges its "
-                "crops, and a model with a linear layer of fixed width rejects their size.",
-            )
-            if explainer is UCAG
-            else (),
-        )
-        for explainer in recommended_for(SmallCNN())
-    ],
+    "explainer_type", recommended_for(SmallCNN()), ids=lambda explainer: explainer.__name__
 )
 def test_every_explainer_recommended_for_a_cnn_explains_it(explainer_type):
     torch.manual_seed(0)
