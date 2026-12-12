@@ -1,12 +1,11 @@
-from collections import OrderedDict
-from typing import Sequence, Tuple
+from typing import Optional, Sequence
 
 from torch import Tensor
 import torch
 from torch import nn
 from torch.nn import functional as F
 
-from pnpxai.explainers.rap.rules.functions import Transpose, Unsqueeze, View, MatMul, SoftMax
+from pnpxai.explainers.rap.rules.functions import MatMul, SoftMax
 from pnpxai.explainers.rap.rules.base import RelProp, RelPropSeparate, RelPropSimple, _TensorOrTensors, safe_divide
 from pnpxai.utils import linear_from_params
 
@@ -183,247 +182,130 @@ class Conv1d(RelPropSeparate):
         return self.backward(rel, pos_x, neg_x, pos_w, neg_w)
 
 
-class MultiHeadAttention(RelPropSimple):
-    def __init__(self, module: nn.Module):
-        self.module: nn.MultiheadAttention
-        super(MultiHeadAttention, self).__init__(module)
+class MultiHeadAttention(RelProp):
+    """
+    Propagates relevance through ``nn.MultiheadAttention`` with the rules of the
+    operations it consists of: the linear projections of query, key and value,
+    the two matrix products, the softmax and the output projection.
+    """
 
-    def _get_args(self, args, kwargs):
-        return (
-            parse_arg_by_name('key_padding_mask', 3, args, kwargs),
-            parse_arg_by_name('need_weights', 4, args, kwargs, True),
-            parse_arg_by_name('attn_mask', 5, args, kwargs),
-            parse_arg_by_name('average_attn_weights', 6, args, kwargs, True),
-            parse_arg_by_name('is_causal', 7, args, kwargs, False),
+    def relprop(self, rel: Tensor, inputs: _TensorOrTensors, outputs: _TensorOrTensors, args=None, kwargs=None) -> _TensorOrTensors:
+        module: nn.MultiheadAttention = self.module
+        sources = [
+            parse_arg_by_name(name, idx, args, kwargs)
+            for idx, name in enumerate(('query', 'key', 'value'))
+        ]
+        key_padding_mask = parse_arg_by_name('key_padding_mask', 3, args, kwargs)
+        attn_mask = parse_arg_by_name('attn_mask', 5, args, kwargs)
+        is_batched = sources[0].dim() == 3
+
+        def swap_layout(x: Tensor) -> Tensor:
+            # between the layout of the caller and (sequence, batch, features)
+            if is_batched:
+                return x.transpose(1, 0) if module.batch_first else x
+            return x.unsqueeze(1) if x.dim() == 2 else x.squeeze(1)
+
+        # The forward pass, in the steps of F.multi_head_attention_forward
+        query, key, value = (swap_layout(x) for x in sources)
+        tgt_len, bsz, embed_dim = query.shape
+        num_heads, head_dim = module.num_heads, module.head_dim
+
+        projections = self._in_projections()
+        q, k, v = (
+            projection(x) for projection, x in zip(projections, (query, key, value))
         )
+        if module.bias_k is not None:
+            k = torch.cat([k, module.bias_k.repeat(1, bsz, 1)])
+            v = torch.cat([v, module.bias_v.repeat(1, bsz, 1)])
 
-    def _preprocess(self, rules: list, query: Tensor, key: Tensor, value: Tensor, key_padding_mask=None,  need_weights=True, attn_mask=None, is_causal=False) -> Tuple[Tuple[Tensor, Tensor, Tensor, Tensor], list]:
-        is_batched = F._mha_shape_check(
-            query, key, value, key_padding_mask, attn_mask, self.module.num_heads
-        )
-        if self.module.batch_first and is_batched:
-            rules.append(lambda *rels: [
-                Transpose().relprop(rel, x, None, (query, 1, 0), {})
-                for rel, x in zip(rels, (query, key, value))
-            ])
-            query, key, value = (
-                x.transpose(1, 0) for x in (query, key, value)
-            )
+        def split_heads(x: Tensor) -> Tensor:
+            return x.contiguous().view(x.shape[0], bsz * num_heads, head_dim).transpose(0, 1)
 
-        if not is_batched:
-            rules.append(lambda *rels: [
-                Unsqueeze().relprop(rel, x, None, (x, 1))
-                for rel, x in zip(rels, (query, key, value))
-            ])
-            query, key, value = (
-                x.unsqueeze(1) for x in (query, key, value)
-            )
-            if key_padding_mask is not None:
-                key_padding_mask = key_padding_mask.unsqueeze(0)
+        q, k, v = split_heads(q), split_heads(k), split_heads(v)
+        if module.add_zero_attn:
+            zeros = k.new_zeros(bsz * num_heads, 1, head_dim)
+            k, v = torch.cat([k, zeros], dim=1), torch.cat([v, zeros], dim=1)
 
-        key_padding_mask = F._canonical_mask(
-            mask=key_padding_mask,
-            mask_name="key_padding_mask",
-            other_type=F._none_or_dtype(attn_mask),
-            other_name="attn_mask",
-            target_type=query.dtype
-        )
+        k_t = k.transpose(-2, -1)
+        scores = torch.bmm(q, k_t)
+        scaled = scores / head_dim ** .5
+        mask = self._additive_mask(key_padding_mask, attn_mask, bsz, k.shape[1], scaled.dtype)
+        if mask is not None:
+            scaled = scaled + mask
+        attn = F.softmax(scaled, dim=-1)
+        attended = torch.bmm(attn, v)
+        merged = attended.transpose(0, 1).contiguous().view(tgt_len, bsz, embed_dim)
+        projected = module.out_proj(merged)
 
-        if is_causal and key_padding_mask is None and not need_weights:
-            attn_mask = None
+        # The relevance, back through the same steps
+        rel = Linear(module.out_proj).relprop(swap_layout(rel), merged, projected)
+        rel = rel.contiguous().view(tgt_len, bsz * num_heads, head_dim).transpose(0, 1)
+        rel_attn, rel_v = MatMul().relprop(rel, (attn, v), attended)
+        # a masked position has no score to weigh its relevance with
+        scaled = torch.where(scaled.isinf(), torch.zeros_like(scaled), scaled)
+        rel_scores = SoftMax().relprop(rel_attn, scaled, attn, None, {'dim': -1})
+        rel_q, rel_k_t = MatMul().relprop(rel_scores, (q, k_t), scores)
+        rel_k = rel_k_t.transpose(-2, -1)
+        if module.add_zero_attn:
+            rel_k, rel_v = rel_k[:, :-1], rel_v[:, :-1]
+
+        def merge_heads(x: Tensor) -> Tensor:
+            return x.transpose(0, 1).contiguous().view(x.shape[1], bsz, embed_dim)
+
+        rel_q, rel_k, rel_v = merge_heads(rel_q), merge_heads(rel_k), merge_heads(rel_v)
+        if module.bias_k is not None:
+            rel_k, rel_v = rel_k[:-1], rel_v[:-1]
+
+        rels = [
+            swap_layout(Linear(projection).relprop(rel, x, None))
+            for projection, rel, x in zip(projections, (rel_q, rel_k, rel_v), (query, key, value))
+        ]
+        return self._relevance_per_input(rels, sources, inputs)
+
+    def _in_projections(self) -> Sequence[nn.Linear]:
+        module = self.module
+        if module._qkv_same_embed_dim:
+            weights = module.in_proj_weight.chunk(3)
         else:
-            attn_mask = F._canonical_mask(
-                mask=attn_mask,
-                mask_name="attn_mask",
-                other_type=None,
-                other_name="",
-                target_type=query.dtype,
-                check_other=False,
-            )
-
-            if key_padding_mask is not None:
-                is_causal = False
-
-        return (query, key, value, attn_mask), rules
-
-    def _qkv_proj(self, rules: list,  query: Tensor, key: Tensor, value: Tensor) -> Tuple[Tuple[Tensor, Tensor, Tensor], list]:
-        batch_size = query.shape[1]
-
-        if self.module._qkv_same_embed_dim:
-            indices = [(i+1) * self.module.kdim for i in range(3)]
-            w_q = self.module.in_proj_weight[:indices[0]]
-            w_k = self.module.in_proj_weight[indices[0]:indices[1]]
-            w_v = self.module.in_proj_weight[indices[1]:indices[2]]
+            weights = (module.q_proj_weight, module.k_proj_weight, module.v_proj_weight)
+        if module.in_proj_bias is None:
+            biases = (None, None, None)
         else:
-            w_q, w_k, w_v = self.module.q_proj_weight, self.module.k_proj_weight, self.module.v_proj_weight
+            biases = module.in_proj_bias.chunk(3)
+        return [linear_from_params(weight, bias) for weight, bias in zip(weights, biases)]
 
-        if self.module.in_proj_bias is not None:
-            b_q, b_k, b_v = self.module.in_proj_bias.chunk(3)
-        else:
-            b_q = b_k = b_v = None
+    def _additive_mask(
+        self, key_padding_mask, attn_mask, bsz: int, src_len: int, dtype
+    ) -> Optional[Tensor]:
+        # The two masks as one tensor that is added to the attention scores.
+        def additive(mask: Tensor) -> Tensor:
+            if mask.dtype == torch.bool:
+                mask = torch.zeros_like(mask, dtype=dtype).masked_fill(mask, float('-inf'))
+            # bias_k and add_zero_attn append positions that are not masked
+            return F.pad(mask.to(dtype), (0, src_len - mask.shape[-1]))
 
-        q = F.linear(query, w_q, b_q)
-        k = F.linear(key, w_k, b_k)
-        v = F.linear(value, w_v, b_v)
-
-        rules.append(lambda *rels: [
-            Linear(linear_from_params(w_q, b_q))
-            .relprop(rel, x, None)
-            for rel, x in zip(rels, (query, key, value))
-        ])
-
-        if self.module.bias_k is not None:
-            k = torch.cat([k, self.module.bias_k.repeat(1, batch_size, 1)])
-            if attn_mask is not None:
-                attn_mask = F.pad(attn_mask, (0, 1))
-            if key_padding_mask is not None:
-                key_padding_mask = F.pad(key_padding_mask, (0, 1))
-
-        return (q, k, v), rules
-
-    def _view_with_head(self, rules: list, query: Tensor, key: Tensor, value: Tensor) -> Tuple[Tuple[Tensor, Tensor, Tensor], list]:
-        batch_size = value.shape[1]
-        num_heads = self.module.num_heads
-        head_dim = self.module.head_dim
-
-        def _get_view_shape(x: Tensor):
-            return x.shape[0], batch_size * num_heads, head_dim
-
-        query_t, key_t, value_t = (
-            x.view(_get_view_shape(x)).transpose(0, 1)
-            for x in (query, key, value)
-        )
-
-        rules.append(lambda *rels: [
-            View().relprop(rel, x, None, (x, *_get_view_shape(x)))
-            for rel, x in zip(rels, (query, key, value))
-        ])
-        rules.append(lambda *rels: [
-            Transpose().relprop(rel, None, None, (None, 0, 1), {})
-            for rel, x in zip(rels, (query, key, value))
-        ])
-
-        return (query_t, key_t, value_t), rules
-
-    def _attention(self, rules: list, query: Tensor, key: Tensor, key_padding_mask=None, attn_mask=None) -> Tuple[Tensor, list]:
-        batch_size = query.shape[1]
-        num_heads = self.module.num_heads
-        head_dim = self.module.head_dim
-
-        if self.module.add_zero_attn:
-            zero_attn_shape = (batch_size * num_heads, 1, head_dim)
-            key_zeros = torch.zeros(
-                zero_attn_shape, dtype=key.dtype, device=key.device)
-            key = torch.cat([key, key_zeros], dim=1)
-            if attn_mask is not None:
-                attn_mask = F.pad(attn_mask, (0, 1))
-            if key_padding_mask is not None:
-                key_padding_mask = F.pad(key_padding_mask, (0, 1))
-
-        if key_padding_mask is not None:
-            src_len = key.shape(1)
-            assert key_padding_mask.shape == (batch_size, src_len), \
-                f"expecting key_padding_mask shape of {(batch_size, src_len)}, but got {key_padding_mask.shape}"
-            key_padding_mask = key_padding_mask.view(batch_size, 1, 1, src_len) \
-                .expand(-1, num_heads, -1, -1)\
-                .reshape(batch_size * num_heads, 1, src_len)
-            if attn_mask is None:
-                attn_mask = key_padding_mask
-            else:
-                attn_mask = attn_mask + key_padding_mask
-
-        E = query.shape[-1]
-        key_t = key.transpose(-2, -1)
-        attn_out = torch.bmm(query, key_t) / (E**.5)
-
-        rules.append(lambda q_rel, k_rel, v_rel: [
-            q_rel, Transpose().relprop(k_rel, key, key_t, (key, -2, -1), {}), v_rel
-        ])
-        rules.append(lambda attn_rel, v_rel: [
-            *MatMul().relprop(attn_rel, (query, key_t), attn_out), v_rel
-        ])
+        merged = None
         if attn_mask is not None:
-            attn_out = attn_mask + attn_out
+            merged = additive(attn_mask)
+            if merged.dim() == 2:
+                merged = merged.unsqueeze(0)
+        if key_padding_mask is not None:
+            key_padding_mask = additive(key_padding_mask).view(bsz, 1, 1, src_len) \
+                .expand(-1, self.module.num_heads, -1, -1) \
+                .reshape(bsz * self.module.num_heads, 1, src_len)
+            merged = key_padding_mask if merged is None else merged + key_padding_mask
+        return merged
 
-        attn_out_weighted = F.softmax(attn_out, dim=-1)
-        rules.append(lambda attn_rel, v_rel: [
-            SoftMax().relprop(attn_rel, attn_out, attn_out_weighted, [-1], {}),
-            v_rel
-        ])
+    @staticmethod
+    def _relevance_per_input(
+        rels: Sequence[Tensor], sources: Sequence[Tensor], inputs: _TensorOrTensors
+    ) -> _TensorOrTensors:
+        # Query, key and value can be one and the same input, as in self-attention.
+        # A mask is an input as well and takes no relevance.
+        def relevance_of(tensor: Tensor) -> Tensor:
+            parts = [rel for rel, source in zip(rels, sources) if source is tensor]
+            return sum(parts) if parts else torch.zeros_like(tensor)
 
-        return attn_out_weighted, rules
-
-    def _attn_v_mul(self, rules: list, attn_weights: Tensor, value: Tensor) -> Tuple[Tensor, list]:
-        out = torch.bmm(attn_weights, value)
-        rules.append(lambda out_rel: [
-            *MatMul().relprop(out_rel, (attn_weights, value), out),
-        ])
-
-        return out, rules
-
-    def _out_proj(self, rules: list, out: Tensor, source_shape) -> Tuple[Tensor, list]:
-        orig_out = out.clone()
-        rules.append(lambda out_rel: [
-            View().relprop(out_rel, orig_out, None)
-        ])
-        rules.append(lambda out_rel: [
-            Transpose().relprop(out_rel, None, None, (None, 0, 1), {})
-        ])
-
-        out = out.view(source_shape).transpose(0, 1)
-
-        out_lin = self.module.out_proj
-        out_proj = out_lin(out)
-
-        rules.append(lambda out_rel: (
-            Linear(out_lin).relprop(out_rel, out, out_proj),
-        ))
-
-        return out_proj, rules
-
-    def _match_rels_with_inputs(self, rels: Sequence[Tensor], inputs: Sequence[Tensor]):
-        rel_map = OrderedDict()
-        for rel, datum in zip(rels, inputs):
-            idx = id(datum)
-            if idx not in rel_map:
-                rel_map[idx] = 0
-            rel_map[idx] += rel
-
-        return list(rel_map.values())
-
-    def relprop(self, rel: Tensor, inputs: Tensor, outputs: Tensor, args=None, kwargs=None) -> _TensorOrTensors:
         if torch.is_tensor(inputs):
-            inputs = (inputs, inputs, inputs)
-        query, key, value = inputs
-        key_padding_mask, need_weights, attn_mask, average_attn_weights, is_causal = self._get_args(
-            args, kwargs
-        )
-
-        rules = []
-
-        (query, key, value, attn_mask), rules = self._preprocess(
-            rules, query, key, value, key_padding_mask, need_weights, attn_mask, is_causal
-        )
-        source_shape = query.shape
-
-        (query, key, value), rules = self._qkv_proj(rules, query, key, value)
-
-        (query, key, value), rules = self._view_with_head(rules, query, key, value)
-
-        (attn_weights), rules = self._attention(
-            rules, query, key, key_padding_mask, attn_mask
-        )
-
-        (out), rules = self._attn_v_mul(rules, attn_weights, value)
-
-        (out), rules = self._out_proj(rules, out, source_shape)
-
-        rels = (rel,)
-        for rule in reversed(rules):
-            rels = rule(*rels)
-
-        rels = self._match_rels_with_inputs(inputs, rels)
-        if len(rels) == 1:
-            return rels[0]
-        
-        return rels
+            return relevance_of(inputs)
+        return [relevance_of(tensor) for tensor in inputs]

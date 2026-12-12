@@ -7,6 +7,7 @@ LRP with a vanishing epsilon to gradient times input. These identities turn
 "it returns something" into "it returns the right thing".
 """
 
+import copy
 import warnings
 
 import pytest
@@ -31,6 +32,7 @@ from pnpxai.explainers import (
     VarGrad,
 )
 from pnpxai.explainers.attentions.module_converters import default_attention_converters
+from pnpxai.explainers.rap.rap import RelativeAttributePropagation
 from pnpxai.explainers.utils.baselines import (
     InvertBaselineFunction,
     MeanBaselineFunction,
@@ -305,6 +307,166 @@ class TestRAPOperations:
         with pytest.warns(UserWarning, match="could not propagate relevance"):
             with pytest.raises(NotImplementedError, match=f"operation '{operation}'"):
                 explainer.attribute(inputs, model(inputs).argmax(-1))
+
+
+class TestRAPOnAttention:
+    """RAP propagates relevance through ``nn.MultiheadAttention`` with the rules
+    of the operations the module consists of. The reference is the same
+    attention written as plain operations, for each of which RAP has a rule.
+    """
+
+    BATCH, LENGTH, MEMORY, DIM, HEADS, N_CLASSES = 3, 5, 7, 8, 2, 4
+
+    class PlainAttention(nn.Module):
+        """``nn.MultiheadAttention`` as linear layers, matrix products and a softmax."""
+
+        def __init__(self, attention, batch):
+            super().__init__()
+            dim = attention.embed_dim
+            self.batch, self.heads, self.head_dim = batch, attention.num_heads, attention.head_dim
+            self.q, self.out = nn.Linear(dim, dim), nn.Linear(dim, dim)
+            self.k, self.v = nn.Linear(attention.kdim, dim), nn.Linear(attention.vdim, dim)
+            if attention._qkv_same_embed_dim:
+                weights = attention.in_proj_weight.chunk(3)
+            else:
+                weights = (
+                    attention.q_proj_weight, attention.k_proj_weight, attention.v_proj_weight
+                )
+            biases = attention.in_proj_bias.chunk(3)
+            with torch.no_grad():
+                for layer, weight, bias in zip((self.q, self.k, self.v), weights, biases):
+                    layer.weight.copy_(weight)
+                    layer.bias.copy_(bias)
+            self.out.load_state_dict(attention.out_proj.state_dict())
+
+        def split_heads(self, x):
+            return x.view(self.batch, -1, self.heads, self.head_dim).transpose(1, 2)
+
+        def forward(self, query, memory):
+            q, k, v = (
+                self.split_heads(layer(x))
+                for layer, x in zip((self.q, self.k, self.v), (query, memory, memory))
+            )
+            scores = torch.matmul(q, k.transpose(-2, -1)) / self.head_dim**0.5
+            attended = torch.matmul(scores.softmax(-1), v)
+            return self.out(attended.transpose(1, 2).reshape(self.batch, -1, self.q.out_features))
+
+    class Model(nn.Module):
+        """An optional linear layer, attention, and a linear head on the mean token."""
+
+        def __init__(self, attention, n_classes, embed):
+            super().__init__()
+            self.embed = nn.Linear(attention.embed_dim, attention.embed_dim) if embed else None
+            self.embed_memory = nn.Linear(attention.kdim, attention.kdim)
+            self.attention = attention
+            self.head = nn.Linear(attention.embed_dim, n_classes)
+            self.key_padding_mask = self.attn_mask = None
+
+        def attend(self, query, memory):
+            if not isinstance(self.attention, nn.MultiheadAttention):
+                return self.attention(query, memory)
+            if not self.attention.batch_first:
+                query, memory = query.transpose(0, 1), memory.transpose(0, 1)
+            attended, _ = self.attention(
+                query, memory, memory,
+                key_padding_mask=self.key_padding_mask, attn_mask=self.attn_mask,
+            )
+            return attended if self.attention.batch_first else attended.transpose(0, 1)
+
+    class SelfAttending(Model):
+        def forward(self, x):
+            hidden = x if self.embed is None else self.embed(x)
+            return self.head(self.attend(hidden, hidden).mean(1))
+
+    class CrossAttending(Model):
+        def forward(self, x, memory):
+            hidden = x if self.embed is None else self.embed(x)
+            return self.head(self.attend(hidden, self.embed_memory(memory)).mean(1))
+
+    def build(self, model_type, memory_dim=DIM, embed=True, **options):
+        attention = nn.MultiheadAttention(
+            self.DIM, self.HEADS, kdim=memory_dim, vdim=memory_dim, **options
+        )
+        model = model_type(attention, self.N_CLASSES, embed).eval()
+        # PyTorch starts the biases of the attention at zero. Move every
+        # parameter, so that a lost bias or a mixed-up weight shows.
+        with torch.no_grad():
+            for parameter in model.parameters():
+                parameter.add_(0.3 * torch.randn_like(parameter))
+        return model
+
+    def with_plain_operations(self, model):
+        plain = copy.deepcopy(model)
+        plain.attention = self.PlainAttention(model.attention, self.BATCH)
+        return plain
+
+    def relevance(self, model, *inputs):
+        method = RelativeAttributePropagation(model)
+        outputs = method.run(*inputs)
+        targets = torch.arange(len(outputs)) % self.N_CLASSES
+        return method.relprop(nn.functional.one_hot(targets, self.N_CLASSES).to(outputs.dtype))
+
+    @pytest.fixture
+    def x(self):
+        return torch.randn(self.BATCH, self.LENGTH, self.DIM)
+
+    @pytest.mark.parametrize("embed", [True, False], ids=["after a layer", "as the first layer"])
+    @pytest.mark.parametrize("batch_first", [True, False], ids=["batch first", "sequence first"])
+    def test_self_attention_equals_its_plain_operations(self, x, batch_first, embed):
+        model = self.build(self.SelfAttending, embed=embed, batch_first=batch_first)
+        plain = self.with_plain_operations(model)
+        assert torch.allclose(model(x), plain(x), atol=1e-5)
+
+        relevance = self.relevance(model, x)
+
+        assert torch.allclose(relevance, self.relevance(plain, x), atol=1e-5)
+        assert relevance.abs().sum() > 0
+
+    @pytest.mark.parametrize("memory_dim", [DIM, 6], ids=["same width", "other width"])
+    @pytest.mark.parametrize("batch_first", [True, False], ids=["batch first", "sequence first"])
+    def test_cross_attention_equals_its_plain_operations(self, x, batch_first, memory_dim):
+        model = self.build(self.CrossAttending, memory_dim, batch_first=batch_first)
+        plain = self.with_plain_operations(model)
+        memory = torch.randn(self.BATCH, self.MEMORY, memory_dim)
+        assert torch.allclose(model(x, memory), plain(x, memory), atol=1e-5)
+
+        of_x, of_memory = self.relevance(model, x, memory)
+        expected_of_x, expected_of_memory = self.relevance(plain, x, memory)
+
+        assert torch.allclose(of_x, expected_of_x, atol=1e-5)
+        assert torch.allclose(of_memory, expected_of_memory, atol=1e-5)
+        assert of_x.abs().sum() > 0 and of_memory.abs().sum() > 0
+
+    @pytest.mark.parametrize("mask", ["key_padding_mask", "attn_mask"])
+    def test_a_masked_position_equals_a_position_that_is_left_out(self, x, mask):
+        # The last two positions of the memory are masked for every query.
+        model = self.build(self.CrossAttending, batch_first=True)
+        masked = copy.deepcopy(model)
+        n_queries = self.BATCH if mask == "key_padding_mask" else self.LENGTH
+        setattr(masked, mask, torch.arange(self.MEMORY).expand(n_queries, -1) >= self.MEMORY - 2)
+        memory = torch.randn(self.BATCH, self.MEMORY, self.DIM)
+
+        of_x, of_memory = self.relevance(masked, x, memory)
+        expected_of_x, expected_of_memory = self.relevance(model, x, memory[:, :-2])
+
+        assert torch.allclose(of_x, expected_of_x, atol=1e-6)
+        assert torch.allclose(of_memory[:, :-2], expected_of_memory, atol=1e-6)
+        assert (of_memory[:, -2:] == 0).all()
+
+    @pytest.mark.parametrize(
+        "options",
+        [{"bias": False}, {"add_bias_kv": True}, {"add_zero_attn": True}],
+        ids=lambda options: next(iter(options)),
+    )
+    def test_the_options_of_the_module_are_supported(self, x, options):
+        model = self.build(self.CrossAttending, batch_first=True, **options)
+        memory = torch.randn(self.BATCH, self.MEMORY, self.DIM)
+
+        of_x, of_memory = self.relevance(model, x, memory)
+
+        assert of_x.shape == x.shape and of_memory.shape == memory.shape
+        assert of_x.isfinite().all() and of_memory.isfinite().all()
+        assert of_x.abs().sum() > 0 and of_memory.abs().sum() > 0
 
 
 class TestUCAGCropSize:

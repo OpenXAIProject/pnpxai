@@ -121,16 +121,24 @@ class RelativeAttributePropagation():
         ])
 
     def _node_relprop(self, node: fx.Node):
-        def enable_grad(x): return x.clone().requires_grad_()
+        copies = {}
+
+        def enable_grad(x):
+            # masks and indices cannot record gradients and are used as they are
+            return x.clone().requires_grad_() if x.is_floating_point() else x
+
+        def copy_with_grad(result):
+            # one copy of each input, however often the node uses it
+            if id(result) not in copies:
+                copies[id(result)] = map_recursive(result, enable_grad)
+            return copies[id(result)]
 
         args, kwargs = self._load_args(node.args), self._load_args(node.kwargs)
         inputs = self._load_args(node.all_input_nodes)
         outputs = self._results[node.name]
         if not self._all_have_grad(inputs):
-            outputs, (args, kwargs) = self._step_node(
-                node, lambda result: map_recursive(result, enable_grad)
-            )
-            inputs = [args, kwargs]
+            outputs, (args, kwargs) = self._step_node(node, copy_with_grad)
+            inputs = self._load_args(node.all_input_nodes, copy_with_grad)
 
         inputs = [arg for arg in flatten(inputs) if torch.is_tensor(arg)]
 
