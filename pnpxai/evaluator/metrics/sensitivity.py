@@ -11,15 +11,16 @@ from pnpxai.utils import format_into_tuple, format_out_tuple_if_single
 
 class Sensitivity(Metric):
     """
-    Computes the complexity of attributions.
-    
-    Given `attributions`, calculates a fractional contribution distribution `prob_mass`,
-    ``prob_mass[i] = hist[i] / sum(hist)``. where ``hist[i] = histogram(attributions[i])``.
+    Computes the sensitivity of attributions to small changes of the input.
 
-    The complexity is defined by the entropy,
-    ``evaluation = -sum(hist * ln(hist))``
-    
-    
+    Each input is perturbed ``n_iter`` times with uniform noise in ``[-epsilon, epsilon]``,
+    and every perturbed input is explained. The sensitivity is the largest change of the
+    attributions, relative to their norm,
+    ``evaluation = max(norm(attributions - perturbed_attributions[i])) / norm(attributions)``
+
+    Attributions that are zero everywhere have no norm to divide by. Their change is then
+    taken as it is, as in Captum.
+
     Args:
         model (Model): The model used for evaluation
         explainer (Optional[Union[Explainer, Callable]]): The explainer used for evaluation. It can be an instance of ``Explainer`` or any callable returning attributions from inputs and targets.
@@ -79,6 +80,9 @@ class Sensitivity(Metric):
             ):
                 attr = attrs[idx]
                 attr_norm = torch.linalg.norm(attr)
+                if attr_norm == 0:
+                    # 0 / 0 would leave the score undefined
+                    attr_norm = torch.ones_like(attr_norm)
                 attr_diff = attr - perturbed_attr.to(self.device)
                 evals.append(max([torch.linalg.norm(diff)/attr_norm for diff in attr_diff]))
         evaluations = tuple(torch.stack(evals).to(self.device) for evals in evaluations)

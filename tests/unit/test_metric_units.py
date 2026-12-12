@@ -376,6 +376,23 @@ class TestSensitivity:
         norm = inputs[0].norm()
         assert ((scores > 0) & (scores <= 0.1 * math.sqrt(3 * 8 * 8) / norm + 1e-6)).all()
 
+    def test_a_map_of_zeros_that_stays_zero_is_not_sensitive(self, model, inputs, targets):
+        def explain(batch, _targets):
+            return torch.zeros_like(batch)
+
+        assert torch.equal(Sensitivity(model, explain).evaluate(inputs, targets), torch.zeros(2))
+
+    def test_the_change_of_a_map_of_zeros_is_taken_as_it_is(self, model, inputs, targets):
+        # There is no norm to divide by. Every value changes from 0 to 2.
+        def explain(batch, _targets):
+            return torch.full_like(batch, 2.0)
+
+        scores = Sensitivity(model, explain, n_iter=3).evaluate(
+            inputs, targets, torch.zeros_like(inputs)
+        )
+
+        assert torch.allclose(scores, torch.full((2,), 2.0 * math.sqrt(inputs[0].numel())))
+
     def test_explanations_of_perturbed_inputs_are_postprocessed(self, model, inputs, targets):
         # The given map is pooled over the channels, as an experiment gives it.
         def explain(batch, _targets):
