@@ -309,6 +309,76 @@ class TestRAPOperations:
                 explainer.attribute(inputs, model(inputs).argmax(-1))
 
 
+class TestRAPOnConvolutions:
+    """A convolution with groups or dilation equals a plain convolution whose
+    weight is zero wherever the other has none. RAP has to give both the same
+    relevance.
+    """
+
+    @staticmethod
+    def plain_copy(conv):
+        kernel_size = [d * (k - 1) + 1 for k, d in zip(conv.kernel_size, conv.dilation)]
+        plain = type(conv)(
+            conv.in_channels, conv.out_channels, kernel_size, conv.stride, conv.padding
+        )
+        n_in, n_out = conv.in_channels // conv.groups, conv.out_channels // conv.groups
+        dilated = tuple(slice(None, None, d) for d in conv.dilation)
+        with torch.no_grad():
+            plain.weight.zero_()
+            for group in range(conv.groups):
+                outputs = slice(group * n_out, (group + 1) * n_out)
+                inputs = slice(group * n_in, (group + 1) * n_in)
+                plain.weight[(outputs, inputs) + dilated] = conv.weight[outputs]
+            plain.bias.copy_(conv.bias)
+        return plain
+
+    def assert_same_relevance_as_with_plain_convolutions(self, model, inputs):
+        model = model.eval()
+        plain = nn.Sequential(
+            *(self.plain_copy(m) if hasattr(m, "groups") else m for m in model)
+        )
+        targets = model(inputs).argmax(-1)
+        assert torch.allclose(model(inputs), plain(inputs), atol=1e-5)
+
+        attributions = RAP(model).attribute(inputs, targets)
+
+        expected = RAP(plain).attribute(inputs, targets)
+        assert torch.allclose(attributions, expected, rtol=1e-3, atol=1e-6)
+        assert attributions.abs().sum() > 0
+
+    @pytest.mark.parametrize(
+        "first, second",
+        [
+            ({}, {"groups": 2}),
+            ({}, {"groups": 8}),
+            ({}, {"dilation": 2, "padding": 2}),
+            ({}, {"groups": 4, "dilation": 2, "stride": 2}),
+            ({"dilation": 2}, {}),
+            ({"stride": 3, "padding": 2}, {}),
+        ],
+        ids=[
+            "groups", "depthwise", "dilation", "groups, dilation and stride",
+            "dilation in the first layer", "stride in the first layer",
+        ],
+    )
+    def test_2d(self, first, second):
+        # The image is not square: height and width are strided differently.
+        model = nn.Sequential(
+            nn.Conv2d(3, 8, 3, **{"padding": 1, **first}), nn.ReLU(),
+            nn.Conv2d(8, 8, 3, **{"padding": 1, **second}), nn.ReLU(),
+            nn.AdaptiveAvgPool2d(2), nn.Flatten(), nn.Linear(32, 3),
+        )
+        self.assert_same_relevance_as_with_plain_convolutions(model, torch.randn(2, 3, 12, 10))
+
+    def test_1d(self):
+        model = nn.Sequential(
+            nn.Conv1d(4, 8, 3, padding=1), nn.ReLU(),
+            nn.Conv1d(8, 8, 3, padding=2, dilation=2, groups=4), nn.ReLU(),
+            nn.AdaptiveAvgPool1d(4), nn.Flatten(), nn.Linear(32, 2),
+        )
+        self.assert_same_relevance_as_with_plain_convolutions(model, torch.randn(2, 4, 20))
+
+
 class TestRAPOnAttention:
     """RAP propagates relevance through ``nn.MultiheadAttention`` with the rules
     of the operations the module consists of. The reference is the same

@@ -123,17 +123,29 @@ class Conv2d(RelPropSeparate):
         return list(range(1, 4))
 
     def forward(self, inputs: Tensor, weights: Tensor) -> Tensor:
-        return torch.conv2d(inputs, weights, stride=self.module.stride, padding=self.module.padding)
+        return torch.conv2d(
+            inputs, weights, stride=self.module.stride, padding=self.module.padding,
+            dilation=self.module.dilation, groups=self.module.groups,
+        )
 
     def gradprop_trans(self, inputs, outputs, DY, weight):
         padding = self.module.padding
         stride = self.module.stride
+        dilation = self.module.dilation
         kernel_size = self.module.kernel_size
 
-        output_padding = inputs.size(2) - (
-            (outputs.size(2) - 1) * stride[0] - 2 * padding[0] + kernel_size[0]
+        # the rows and columns of the input that the strides did not reach
+        output_padding = tuple(
+            inputs.size(dim + 2) - (
+                (outputs.size(dim + 2) - 1) * stride[dim] - 2 * padding[dim]
+                + dilation[dim] * (kernel_size[dim] - 1) + 1
+            )
+            for dim in range(2)
         )
-        return F.conv_transpose2d(DY, weight, stride=stride, padding=padding, output_padding=output_padding)
+        return F.conv_transpose2d(
+            DY, weight, stride=stride, padding=padding, output_padding=output_padding,
+            groups=self.module.groups, dilation=dilation,
+        )
 
     def final_backward(self, rel: Tensor, inputs: Tensor, outputs: Tensor, pos_w: Tensor, neg_w: Tensor):
         agg_dims = tuple(range(1, inputs.ndim))
@@ -171,7 +183,10 @@ class Conv1d(RelPropSeparate):
         return list(range(1, 3))
 
     def forward(self, inputs: Tensor, weights: Tensor) -> Tensor:
-        return torch.conv1d(inputs, weights, stride=self.module.stride, padding=self.module.padding)
+        return torch.conv1d(
+            inputs, weights, stride=self.module.stride, padding=self.module.padding,
+            dilation=self.module.dilation, groups=self.module.groups,
+        )
 
     def relprop(self, rel, inputs: _TensorOrTensors, outputs: _TensorOrTensors, args=None, kwargs=None):
         pos_w = torch.clamp(self.module.weight, min=0)
