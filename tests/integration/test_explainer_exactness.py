@@ -14,6 +14,7 @@ import pytest
 import torch
 from torch import nn
 from torch.nn import functional as F
+from zennit.canonizers import Canonizer
 from zennit.composites import LayerMapComposite
 
 from pnpxai.explainers import (
@@ -286,6 +287,27 @@ class TestLRPWithBatchNorm:
 
         assert attributions.shape == images.shape
         assert attributions.isfinite().all() and attributions.abs().sum() > 0
+        assert self.same_parameters(model.state_dict(), before)
+
+    def test_a_registration_that_fails_leaves_the_model_as_it_was(self, images):
+        class Failing(Canonizer):
+            def apply(self, root_module):
+                raise RuntimeError("no canonization")
+
+            def register(self):
+                pass
+
+            def remove(self):
+                pass
+
+        model = with_batch_norm_statistics(OutOfOrderCNN())
+        before = copy.deepcopy(model.state_dict())
+        # The canonizers of the caller are applied after the batch norms are merged.
+        explainer = LRPUniformEpsilon(model, zennit_canonizers=[Failing()])
+
+        with pytest.raises(RuntimeError, match="no canonization"):
+            explainer.attribute(images, model(images).argmax(-1))
+
         assert self.same_parameters(model.state_dict(), before)
 
 
