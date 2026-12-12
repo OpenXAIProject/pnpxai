@@ -14,6 +14,7 @@ from captum.attr import LayerGradCam
 
 from pnpxai.core.detector.types import Convolution
 from pnpxai.explainers.base import Explainer
+from pnpxai.explainers.errors import NoCamTargetLayerAndNotTraceableError
 from pnpxai.explainers.utils import find_cam_target_layer
 
 
@@ -93,7 +94,15 @@ class UCAG(Explainer):
             except AttributeError as error:
                 raise ValueError(f"Unknown target layer: {layer}") from error
         if layer is None:
-            layer = find_cam_target_layer(self.model)
+            try:
+                layer = find_cam_target_layer(self.model)
+            except Exception:
+                layer = None
+            if layer is None:
+                raise NoCamTargetLayerAndNotTraceableError(
+                    "UCAG found no target layer in the model.",
+                    "Set one with `set_target_layer(layer)`.",
+                )
         if not isinstance(layer, nn.Module) or not any(layer is m for m in self.model.modules()):
             raise ValueError("Target layer must belong to the classifier")
         sizes = self._crop_sizes(images)

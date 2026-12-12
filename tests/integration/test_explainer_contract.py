@@ -213,6 +213,18 @@ class TestCamTargetLayer:
             explainer_type(flat_model).attribute(inputs, targets)
 
 
+@pytest.mark.parametrize("explainer_type", [GradCam, GuidedGradCam, UCAG], ids=name_of)
+def test_a_model_that_cannot_be_traced_is_told_to_set_the_layer(explainer_type, images, targets):
+    model = CheckingCNN().eval()
+    explainer = explainer_type(model)
+
+    with pytest.raises(NoCamTargetLayerAndNotTraceableError, match="set_target_layer"):
+        explainer.attribute(images, targets)
+
+    attributions = explainer.set_target_layer(model.relu2).attribute(images, targets)
+    assert attributions.shape[0] == len(images) and attributions.isfinite().all()
+
+
 @pytest.mark.parametrize("explainer_type", [AE, RAP], ids=name_of)
 def test_a_model_that_cannot_be_traced_is_named_as_the_problem(explainer_type):
     with pytest.raises(ModelNotTraceableError, match=f"{name_of(explainer_type)} propagates"):
