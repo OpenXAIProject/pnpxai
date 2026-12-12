@@ -433,6 +433,15 @@ class TestAttentionExplainers:
         assert attributions.shape == (4, 1, 16, 16)
         assert attributions.isfinite().all() and attributions.abs().sum() > 0
 
+    @pytest.mark.parametrize(
+        "explainer_type", [AttentionRollout, TransformerAttribution], ids=lambda e: e.__name__
+    )
+    def test_a_model_without_attention_is_refused(self, explainer_type, images):
+        model = SmallCNN().eval()
+
+        with pytest.raises(ValueError, match="found no attention layer"):
+            explainer_type(model).attribute(images, model(images).argmax(-1))
+
     def test_rollout_is_positive_when_no_attention_is_discarded(self, model, images):
         targets = model(images).argmax(-1)
         attributions = AttentionRollout(model, discard_ratio=0.0).attribute(images, targets)
