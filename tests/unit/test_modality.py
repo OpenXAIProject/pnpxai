@@ -4,12 +4,14 @@ import pytest
 
 from pnpxai.core.modality import ImageModality, Modality, TextModality, TimeSeriesModality
 from pnpxai.explainers import (
+    AE,
     AVAILABLE_EXPLAINERS,
     AttentionRollout,
     GradCam,
     GuidedGradCam,
     RAP,
     TransformerAttribution,
+    UCAG,
 )
 from pnpxai.explainers.utils.baselines import (
     BaselineFunction,
@@ -121,9 +123,17 @@ class TestTimeSeriesModality:
 
 
 class TestExplainerRegistries:
-    def test_image_and_time_series_offer_every_available_explainer(self):
+    def test_image_offers_every_available_explainer(self):
         assert ImageModality.EXPLAINERS == AVAILABLE_EXPLAINERS
-        assert TimeSeriesModality.EXPLAINERS == AVAILABLE_EXPLAINERS
+
+    def test_time_series_leaves_out_the_explainers_for_images_only(self):
+        # UCAG crops and enlarges images, AE propagates through 2D convolutions.
+        offered = TimeSeriesModality.EXPLAINERS
+
+        assert set(AVAILABLE_EXPLAINERS) - set(offered) == {UCAG, AE}
+        assert offered == tuple(
+            explainer for explainer in AVAILABLE_EXPLAINERS if explainer in offered
+        )
 
     def test_text_offers_its_own_shorter_list(self):
         text_explainers = set(TextModality.EXPLAINERS)
@@ -131,7 +141,7 @@ class TestExplainerRegistries:
         assert len(TextModality.EXPLAINERS) == 11
         assert text_explainers < set(AVAILABLE_EXPLAINERS)
         assert not text_explainers & {
-            GradCam, GuidedGradCam, RAP, AttentionRollout, TransformerAttribution,
+            GradCam, GuidedGradCam, UCAG, RAP, AE, AttentionRollout, TransformerAttribution,
         }
 
 

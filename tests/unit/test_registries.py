@@ -20,8 +20,23 @@ from pnpxai.explainers import (
     CAM_BASED_EXPLAINERS,
     GRADIENT_BASED_EXPLAINERS,
     PERTURBATION_BASED_EXPLAINERS,
+    RELEVANCE_BASED_EXPLAINERS,
+    CoIBA,
     Explainer,
+    MAGIG,
 )
+
+CATEGORIES = {
+    "cam": CAM_BASED_EXPLAINERS,
+    "gradient": GRADIENT_BASED_EXPLAINERS,
+    "relevance": RELEVANCE_BASED_EXPLAINERS,
+    "perturbation": PERTURBATION_BASED_EXPLAINERS,
+    "attention": ATTENTION_SPECIFIC_EXPLAINERS,
+}
+# These two cannot explain right after construction: MA-GIG needs a
+# pretrained autoencoder, CoIBA the feature statistics of the model. They
+# have a category, but no experiment is given them without being asked.
+NEEDS_PREPARATION = {MAGIG, CoIBA}
 
 MODULE_TYPES = {
     types.Linear,
@@ -49,27 +64,15 @@ class TestExplainerRegistry:
         # The recommender matches these against the detected module types.
         assert set(explainer_type.SUPPORTED_MODULES) <= MODULE_TYPES
 
-    @pytest.mark.parametrize(
-        "category",
-        [
-            CAM_BASED_EXPLAINERS,
-            GRADIENT_BASED_EXPLAINERS,
-            PERTURBATION_BASED_EXPLAINERS,
-            ATTENTION_SPECIFIC_EXPLAINERS,
-        ],
-        ids=["cam", "gradient", "perturbation", "attention"],
-    )
+    @pytest.mark.parametrize("category", sorted(CATEGORIES))
     def test_every_categorised_explainer_is_available(self, category):
-        assert set(category) <= set(AVAILABLE_EXPLAINERS)
+        assert set(CATEGORIES[category]) - NEEDS_PREPARATION <= set(AVAILABLE_EXPLAINERS)
+
+    def test_explainers_that_need_preparation_are_not_available(self):
+        assert not NEEDS_PREPARATION & set(AVAILABLE_EXPLAINERS)
 
     def test_categories_do_not_overlap(self):
-        categories = [
-            CAM_BASED_EXPLAINERS,
-            GRADIENT_BASED_EXPLAINERS,
-            PERTURBATION_BASED_EXPLAINERS,
-            ATTENTION_SPECIFIC_EXPLAINERS,
-        ]
-        members = [explainer for category in categories for explainer in category]
+        members = [explainer for category in CATEGORIES.values() for explainer in category]
         assert len(set(members)) == len(members)
 
 
