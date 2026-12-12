@@ -18,10 +18,35 @@ from pnpxai.explainers.ae.rule_map import (
 from pnpxai.explainers.ae.rules.base import safe_divide
 
 
+def _block_activation(block, index):
+    """Return the activation after the given batch norm of a residual block.
+
+    torchvision keeps one ``relu`` for the whole block, timm ``act1``, ``act2``.
+    """
+    for name in ("relu{}".format(index), "act{}".format(index), "relu"):
+        activation = getattr(block, name, None)
+        if isinstance(activation, nn.Module):
+            return activation
+    return None
+
+
 def _residual_block(module):
-    return (
-        type(module).__name__ in ("BasicBlock", "Bottleneck")
-        and all(hasattr(module, name) for name in ("conv1", "bn1", "conv2", "bn2"))
+    """Tell whether a block has the main path of the reference ResNet blocks:
+    convolutions, each with its batch norm, and an activation between them.
+
+    Any other block is traced like the rest of the model.
+    """
+    if type(module).__name__ not in ("BasicBlock", "Bottleneck"):
+        return False
+    if not all(hasattr(module, name) for name in ("conv1", "bn1", "conv2", "bn2")):
+        return False
+    count = 3 if hasattr(module, "conv3") else 2
+    if any(_block_activation(module, index) is None for index in range(1, count)):
+        return False
+    # Layers that timm can put into the main path. They are left out by default.
+    return all(
+        isinstance(getattr(module, name, None), (nn.Identity, type(None)))
+        for name in ("drop_block", "aa", "se", "drop_path")
     )
 
 
@@ -57,9 +82,7 @@ class _ResidualMain(nn.Module):
             layers["conv{}".format(index)] = getattr(block, "conv{}".format(index))
             layers["bn{}".format(index)] = getattr(block, "bn{}".format(index))
             if index < count:
-                layers["relu{}".format(index)] = getattr(
-                    block, "relu{}".format(index), getattr(block, "relu", None)
-                )
+                layers["relu{}".format(index)] = _block_activation(block, index)
         self.layers = nn.Sequential(layers)
 
     def forward(self, inputs):

@@ -18,6 +18,7 @@ from zennit.canonizers import Canonizer
 from zennit.composites import LayerMapComposite
 
 from pnpxai.explainers import (
+    AE,
     AttentionRollout,
     Gradient,
     GradientXInput,
@@ -309,6 +310,50 @@ class TestLRPWithBatchNorm:
             explainer.attribute(images, model(images).argmax(-1))
 
         assert self.same_parameters(model.state_dict(), before)
+
+
+class TestAEOnResidualBlocks:
+    """AE gives a residual block of ResNet the rule of its reference
+    implementation. torchvision and timm build the same block under different
+    names, and AE has to treat both alike.
+    """
+
+    @pytest.fixture
+    def images(self):
+        return torch.randn(2, 3, 32, 32)
+
+    @staticmethod
+    def resnets(block, **block_args):
+        """A small ResNet of torchvision and the one of timm with its parameters."""
+        timm_resnet = pytest.importorskip("timm.models.resnet")
+        torchvision_resnet = pytest.importorskip("torchvision.models.resnet")
+        reference = with_batch_norm_statistics(
+            torchvision_resnet.ResNet(getattr(torchvision_resnet, block), [1, 1, 1, 1], 3)
+        )
+        model = timm_resnet.ResNet(
+            getattr(timm_resnet, block), [1, 1, 1, 1], num_classes=3, block_args=block_args
+        ).eval()
+        model.load_state_dict(reference.state_dict(), strict=not block_args)
+        return reference, model
+
+    @pytest.mark.parametrize("block", ["BasicBlock", "Bottleneck"])
+    def test_a_resnet_of_timm_is_explained_like_the_one_of_torchvision(self, block, images):
+        reference, model = self.resnets(block)
+        targets = reference(images).argmax(-1)
+        assert torch.allclose(model(images), reference(images), atol=1e-6)
+
+        attributions = AE(model).attribute(images, targets)
+
+        assert torch.allclose(attributions, AE(reference).attribute(images, targets), atol=1e-7)
+        assert attributions.abs().sum() > 0
+
+    def test_a_block_with_more_in_its_main_path_is_traced_like_any_other_layer(self, images):
+        # Squeeze and excitation multiplies the features of the main path by a
+        # gate. The rule of the reference block would pass it over in silence.
+        _, model = self.resnets("BasicBlock", attn_layer="se")
+
+        with pytest.raises(NotImplementedError, match="AE has no propagation rule for node 'mul"):
+            AE(model).attribute(images, model(images).argmax(-1))
 
 
 class TestRAPOperations:
