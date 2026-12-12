@@ -6,6 +6,7 @@ from torch import Tensor, nn
 from pnpxai.core.detector.types import Linear, Convolution
 from pnpxai.core._types import Model, DataSource, Task
 from pnpxai.explainers.base import Explainer
+from pnpxai.utils import map_recursive
 from pnpxai.explainers.rap.rap import RelativeAttributePropagation
 
 
@@ -60,9 +61,11 @@ class RAP(Explainer):
             DataSource: RAP attributions.
         """
         outputs = self.method.run(inputs)
-        preds = self.compute_pred(outputs)
-        relprop = self.method.relprop(preds)
-        return relprop
+        # one target per sample, or a single target for the whole batch
+        targets = torch.as_tensor(targets, device=outputs.device).expand(len(outputs))
+        relevance = nn.functional.one_hot(targets, outputs.shape[-1]).to(outputs.dtype)
+        relprop = self.method.relprop(relevance)
+        return map_recursive(relprop, lambda rel: rel.detach())
 
     def format_outputs_for_visualization(
         self,

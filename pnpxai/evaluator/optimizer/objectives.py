@@ -163,7 +163,7 @@ class Objective:
             return float('nan')
 
         postprocessed = format_out_tuple_if_single(postprocessed)
-        metric = self.metric.set_explainer(explainer)
+        metric = self.metric.set_explainer(explainer).set_postprocessor(postprocessor)
         evals = format_into_tuple(
             metric.evaluate(self.inputs, self.targets, postprocessed)
         )
@@ -171,4 +171,4 @@ class Objective:
         # Keep current explainer and postprocessor on trial
         trial.set_user_attr('explainer', explainer)
         trial.set_user_attr('postprocessor', postprocessor)
-        return (sum(*evals) / len(evals)).item()
+        return (sum(ev.sum() for ev in evals) / len(evals)).item()

@@ -9,6 +9,8 @@ LRP with a vanishing epsilon to gradient times input. These identities turn
 
 import pytest
 import torch
+from torch import nn
+from zennit.composites import LayerMapComposite
 
 from pnpxai.explainers import (
     AttentionRollout,
@@ -25,15 +27,35 @@ from pnpxai.explainers import (
     TransformerAttribution,
     VarGrad,
 )
+from pnpxai.explainers.attentions.module_converters import default_attention_converters
 from pnpxai.explainers.utils.baselines import (
     InvertBaselineFunction,
     MeanBaselineFunction,
     ZeroBaselineFunction,
 )
 from pnpxai.explainers.utils.feature_masks import FeatureMaskFunction
-from tests.toy_models import SmallCNN, TinyViT, linear_classifier, quadrant_images
+from tests.toy_models import (
+    VOCAB_SIZE,
+    SmallCNN,
+    TinyViT,
+    linear_classifier,
+    quadrant_images,
+    random_token_ids,
+)
 
 SHAPE = (3, 8, 8)
+
+
+class BagOfEmbeddings(nn.Module):
+    """A text classifier that is linear in its token embeddings."""
+
+    def __init__(self):
+        super().__init__()
+        self.embedding = nn.Embedding(VOCAB_SIZE, 6)
+        self.fc = nn.Linear(6, 2)
+
+    def forward(self, input_ids):
+        return self.fc(self.embedding(input_ids).mean(1))
 
 
 class Quadrants(FeatureMaskFunction):
@@ -106,14 +128,17 @@ class TestLinearModel:
         attributions = SmoothGrad(linear_model, noise_level=0.5).attribute(inputs, targets)
         assert torch.allclose(attributions, weights, atol=1e-6)
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="Known defect: VarGrad subtracts the mean gradient instead of its square, "
-        "so it does not return the variance.",
-    )
     def test_var_grad_of_a_constant_gradient_is_zero(self, linear_model, inputs, targets):
         attributions = VarGrad(linear_model).attribute(inputs, targets)
+        assert torch.allclose(attributions, torch.zeros_like(attributions), atol=1e-6)
+
+    def test_var_grad_at_a_layer_of_a_constant_gradient_is_zero(self):
+        # Embedding, mean over tokens, linear head: the gradient with respect
+        # to the embeddings is the same for every noisy copy of them.
+        model = BagOfEmbeddings().eval()
+        attributions = VarGrad(model, layer=model.embedding).attribute(
+            random_token_ids(3), torch.tensor([0, 1, 0])
+        )
         assert torch.allclose(attributions, torch.zeros_like(attributions), atol=1e-6)
 
     def test_kernel_shap_recovers_the_shapley_value_of_each_segment(
@@ -150,6 +175,15 @@ class TestLinearModel:
             for segment in range(4):
                 values = attributions[sample][:, mask[sample] == segment]
                 assert torch.allclose(values, values[0, 0].expand_as(values), atol=1e-6)
+
+
+def test_var_grad_is_a_variance_and_so_never_negative():
+    torch.manual_seed(0)
+    model, images = SmallCNN().eval(), quadrant_images(4)
+
+    attributions = VarGrad(model, noise_level=0.5).attribute(images, model(images).argmax(-1))
+
+    assert (attributions >= 0).all() and (attributions > 0).any()
 
 
 class TestBiasFreeReluNetwork:
@@ -197,14 +231,77 @@ class TestBiasFreeReluNetwork:
         absorbed = LRPUniformEpsilon(model, epsilon=1.0).attribute(images, predictions)
         assert (absorbed.flatten(1).sum(1).abs() < 1.0).all()
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=TypeError,
-        reason="Known defect: RAP multiplies by the bias of the classification head "
-        "without checking that the layer has one.",
-    )
     def test_rap_supports_a_head_without_bias(self, model, images, predictions):
         assert RAP(model).attribute(images, predictions).shape == images.shape
+
+
+class TestRAPOperations:
+    """RAP propagates relevance through the traced graph of the model, one
+    operation at a time.
+    """
+
+    ROWS, COLUMNS, N_CLASSES = 4, 6, 3
+
+    class TransposedThenFlattened(nn.Module):
+        def __init__(self, n_features, n_classes):
+            super().__init__()
+            self.fc = nn.Linear(n_features, n_classes)
+
+        def forward(self, x):
+            return self.fc(x.transpose(1, 2).flatten(1))
+
+    class Flattened(nn.Module):
+        def __init__(self, n_features, n_classes):
+            super().__init__()
+            self.fc = nn.Linear(n_features, n_classes)
+
+        def forward(self, x):
+            return self.fc(x.flatten(1))
+
+    class WithTanh(nn.Module):
+        def __init__(self, n_features, n_classes, as_module):
+            super().__init__()
+            self.activation = nn.Tanh() if as_module else torch.tanh
+            self.fc = nn.Linear(n_features, n_classes)
+
+        def forward(self, x):
+            return self.fc(self.activation(x).flatten(1))
+
+    @pytest.fixture
+    def inputs(self):
+        return torch.randn(5, self.ROWS, self.COLUMNS)
+
+    def test_relevance_follows_a_transpose(self, inputs):
+        # Two models that compute the same function: one transposes its input,
+        # the other has the columns of its weight reordered instead.
+        n_features = self.ROWS * self.COLUMNS
+        transposing = self.TransposedThenFlattened(n_features, self.N_CLASSES).eval()
+        plain = self.Flattened(n_features, self.N_CLASSES).eval()
+        with torch.no_grad():
+            plain.fc.bias.copy_(transposing.fc.bias)
+            plain.fc.weight.copy_(
+                transposing.fc.weight.view(self.N_CLASSES, self.COLUMNS, self.ROWS)
+                .transpose(1, 2)
+                .reshape(self.N_CLASSES, n_features)
+            )
+        targets = plain(inputs).argmax(-1)
+        assert torch.allclose(transposing(inputs), plain(inputs), atol=1e-6)
+
+        attributions = RAP(transposing).attribute(inputs, targets)
+
+        assert torch.allclose(attributions, RAP(plain).attribute(inputs, targets), atol=1e-5)
+        assert attributions.abs().sum() > 0
+
+    @pytest.mark.parametrize(
+        "as_module, operation", [(False, "tanh"), (True, "Tanh")], ids=["function", "module"]
+    )
+    def test_an_operation_without_a_rule_is_named(self, inputs, as_module, operation):
+        model = self.WithTanh(self.ROWS * self.COLUMNS, self.N_CLASSES, as_module).eval()
+        explainer = RAP(model)
+
+        with pytest.warns(UserWarning, match="could not propagate relevance"):
+            with pytest.raises(NotImplementedError, match=f"operation '{operation}'"):
+                explainer.attribute(inputs, model(inputs).argmax(-1))
 
 
 class TestIntegratedGradientsOnCNN:
@@ -278,24 +375,60 @@ class TestAttentionExplainers:
 
         assert not torch.allclose(for_class_0, for_class_1)
 
+
+class TestTimmVisionTransformer:
+    """The attention modules of timm are converted into ``nn.MultiheadAttention``,
+    which the attention explainers and LRP know how to handle.
+    """
+
+    @pytest.fixture
+    def images(self):
+        return quadrant_images(4)
+
+    @staticmethod
+    def make_model(**kwargs):
+        timm_vit = pytest.importorskip("timm.models.vision_transformer")
+        torch.manual_seed(0)
+        model = timm_vit.VisionTransformer(
+            img_size=16, patch_size=4, embed_dim=16, depth=2, num_heads=2, num_classes=3, **kwargs
+        )
+        # timm starts every bias at zero. Move them, so that a lost bias shows.
+        with torch.no_grad():
+            for parameter in model.parameters():
+                parameter.add_(0.05 * torch.randn_like(parameter))
+        return model.eval()
+
+    @pytest.mark.parametrize("qkv_bias", [True, False])
+    def test_the_converted_attention_reproduces_the_model(self, images, qkv_bias):
+        model = self.make_model(qkv_bias=qkv_bias)
+        expected = model(images)
+        composite = LayerMapComposite(layer_map=[], canonizers=default_attention_converters)
+
+        with composite.context(model) as converted:
+            attention = converted.blocks[0].attn._converted_module["_converted_self_attention"]
+            outputs = converted(images)
+
+        assert isinstance(attention, nn.MultiheadAttention)
+        assert torch.allclose(outputs, expected, atol=1e-6)
+
+    def test_the_model_is_restored_after_the_conversion(self, images):
+        model = self.make_model()
+        expected = model(images)
+
+        AttentionRollout(model).attribute(images, expected.argmax(-1))
+
+        assert not hasattr(model.blocks[0].attn, "_converted_module")
+        assert torch.equal(model(images), expected)
+
     @pytest.mark.parametrize(
         "explainer_type",
         [AttentionRollout, TransformerAttribution, LRPUniformEpsilon],
         ids=lambda e: e.__name__,
     )
-    @pytest.mark.xfail(
-        strict=True,
-        raises=TypeError,
-        reason="Known defect: the converter for timm attention modules is configured with "
-        "config_selector=True, a bool, where a function is called.",
-    )
-    def test_supports_timm_vision_transformers(self, explainer_type, images):
-        timm_vit = pytest.importorskip("timm.models.vision_transformer")
-        torch.manual_seed(0)
-        model = timm_vit.VisionTransformer(
-            img_size=16, patch_size=4, embed_dim=16, depth=2, num_heads=2, num_classes=3
-        ).eval()
+    def test_explainers_support_the_model(self, explainer_type, images):
+        model = self.make_model()
 
         attributions = explainer_type(model).attribute(images, model(images).argmax(-1))
 
-        assert attributions.shape[0] == 4 and attributions.isfinite().all()
+        assert attributions.shape[0] == 4
+        assert attributions.isfinite().all() and attributions.abs().sum() > 0

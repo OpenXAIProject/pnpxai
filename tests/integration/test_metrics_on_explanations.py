@@ -13,7 +13,13 @@ from pnpxai.evaluator.metrics import AbPC, Complexity, LeRF, MoRF, MuFidelity, S
 from pnpxai.evaluator.metrics.pixel_flipping import PixelFlipping
 from pnpxai.explainers import Gradient, GradientXInput
 from pnpxai.explainers.utils.baselines import MeanBaselineFunction
-from tests.toy_models import linear_classifier
+from tests.toy_models import (
+    SEQUENCE_LENGTH,
+    ToyVQA,
+    linear_classifier,
+    quadrant_images,
+    random_token_ids,
+)
 
 SHAPE = (3, 8, 8)
 N_STEPS = 8
@@ -256,6 +262,108 @@ class TestComplexity:
             Complexity(model, explainer).evaluate(inputs, targets),
             Complexity(model).evaluate(inputs, targets, given),
         )
+
+
+class TestTwoInputModel:
+    """A model of an image and a question. Every metric returns a pair of
+    scores: one for the map of the image and one for the map of the question.
+
+    The question branch of the model is linear in the token embeddings, so the
+    effect of replacing a token by the mask token is known exactly.
+    """
+
+    MASK_TOKEN = 0
+
+    @pytest.fixture
+    def model(self):
+        torch.manual_seed(0)
+        return ToyVQA().eval()
+
+    @pytest.fixture
+    def inputs(self):
+        return quadrant_images(4), random_token_ids(4)
+
+    @pytest.fixture
+    def targets(self, model, inputs):
+        return model(*inputs).argmax(-1)
+
+    @pytest.fixture
+    def explainer(self, model):
+        return GradientXInput(
+            model,
+            layer=["pixel_values", model.embedding],
+            forward_arg_extractor=lambda inputs: inputs[:2],
+        )
+
+    @pytest.fixture
+    def image_map(self, explainer, inputs, targets):
+        return explainer.attribute(inputs, targets)[0].detach().sum(1)
+
+    @pytest.fixture
+    def token_effects(self, model, inputs, targets):
+        """How much each token adds to the target logit, compared to the mask token."""
+        _, token_ids = inputs
+        embeddings = model.embedding(token_ids) - model.embedding.weight[self.MASK_TOKEN]
+        question_weights = model.fc.weight[targets][:, -embeddings.shape[-1]:]
+        return ((embeddings * question_weights[:, None]).sum(-1) / SEQUENCE_LENGTH).detach()
+
+    def mu_fidelity(self, model, inputs, targets, maps):
+        torch.manual_seed(0)
+        metric = MuFidelity(model, n_perturb=64, baseline=(0.0, self.MASK_TOKEN))
+        return metric.evaluate(inputs, targets, maps)
+
+    def test_mu_fidelity_of_the_exact_token_effects_is_one(
+        self, model, inputs, targets, image_map, token_effects
+    ):
+        image_scores, token_scores = self.mu_fidelity(
+            model, inputs, targets, (image_map, token_effects)
+        )
+
+        # Rounding can swap the ranks of two perturbations that mask the same tokens.
+        assert (token_scores > 0.999).all()
+        assert (image_scores > 0.7).all()
+
+    def test_mu_fidelity_reverses_for_negated_maps(
+        self, model, inputs, targets, image_map, token_effects
+    ):
+        scores = self.mu_fidelity(model, inputs, targets, (image_map, token_effects))
+        negated = self.mu_fidelity(model, inputs, targets, (-image_map, -token_effects))
+
+        for score, negated_score in zip(scores, negated):
+            assert torch.allclose(negated_score, -score)
+
+    def test_mu_fidelity_scores_each_map_on_its_own(
+        self, model, inputs, targets, image_map, token_effects
+    ):
+        noise = torch.randn(4, SEQUENCE_LENGTH)
+
+        image_scores, _ = self.mu_fidelity(model, inputs, targets, (image_map, token_effects))
+        same_image_scores, token_scores = self.mu_fidelity(
+            model, inputs, targets, (image_map, noise)
+        )
+
+        assert torch.equal(same_image_scores, image_scores)
+        assert (token_scores.abs() < 0.7).all()
+
+    def test_sensitivity_follows_the_perturbed_image(self, model, explainer, inputs, targets):
+        # The noise is added to the image. The map of the question does not
+        # depend on the image in this model, the map of the image does.
+        image_scores, token_scores = Sensitivity(model, explainer, n_iter=4).evaluate(
+            inputs, targets
+        )
+
+        assert (image_scores > 0).all() and image_scores.isfinite().all()
+        assert torch.equal(token_scores, torch.zeros(4))
+
+    def test_complexity_scores_each_map_separately(
+        self, model, inputs, targets, image_map, token_effects
+    ):
+        metric = Complexity(model)
+
+        image_scores, token_scores = metric.evaluate(inputs, targets, (image_map, token_effects))
+
+        assert torch.equal(image_scores, metric.evaluate(inputs, targets, image_map))
+        assert torch.equal(token_scores, metric.evaluate(inputs, targets, token_effects))
 
 
 @pytest.mark.parametrize(

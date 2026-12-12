@@ -114,6 +114,10 @@ class TestRunBatch:
         assert torch.allclose(result["outputs"], model(images[data_ids]), atol=1e-6)
         assert torch.equal(result["targets"], result["outputs"].argmax(-1))
 
+    def test_run_batch_without_data_ids_uses_every_sample(self, experiment):
+        result = experiment.run_batch(0, 0, 0)
+        assert result["evaluation"].shape == (N_SAMPLES,)
+
     def test_each_stage_feeds_the_next(self, experiment, model):
         result = experiment.run_batch(0, 0, 0, data_ids=[0, 1, 2])
 
@@ -147,6 +151,11 @@ class TestRunBatch:
         )
         result = experiment.run_batch(0, 0, 0, data_ids=[0, 1, 2, 3])
         assert torch.equal(result["targets"], result["outputs"].argmin(-1))
+
+    def test_labels_default_to_the_last_element_of_a_batch(self, model, loader, labels):
+        experiment = make_experiment(model, loader, label_extractor=None)
+        result = experiment.run_batch(0, 0, 0, data_ids=[0, 1])
+        assert torch.equal(result["labels"], labels[:2])
 
     def test_different_post_processors_give_different_maps(self, experiment):
         pooled_positive = experiment.run_batch(1, 0, 0, data_ids=[0, 1])["postprocessed"]
@@ -240,12 +249,6 @@ class TestStages:
         assert torch.equal(explanations, images[:2] * 2.0)
         assert model.n_samples_seen == 0
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=KeyError,
-        reason="Known defect: explain_batch reads predictions from the cache "
-        "and fails unless predict_batch has run for the same samples.",
-    )
     def test_explaining_predictions_runs_the_model_when_needed(self, experiment, images):
         explanations = experiment.explain_batch([0, 1], explainer_id=0)
         assert torch.equal(explanations, images[:2] * 2.0)
@@ -309,60 +312,82 @@ class TestFlattenedResults:
 
         assert [target.item() for target in targets] == result["targets"].tolist()
 
-
-class TestKnownDefects:
-    @pytest.mark.xfail(
-        strict=True,
-        raises=TypeError,
-        reason="Known defect: run_batch passes data_ids to manager.get_data_ids(), "
-        "which takes no argument, so the documented default data_ids=None fails.",
-    )
-    def test_run_batch_without_data_ids_uses_every_sample(self, experiment):
-        result = experiment.run_batch(0, 0, 0)
-        assert result["evaluation"].shape == (N_SAMPLES,)
-
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AttributeError,
-        reason="Known defect: without a label_extractor the experiment falls back to "
-        "the target extractor, which calls argmax on the whole batch.",
-    )
-    def test_labels_default_to_the_last_element_of_a_batch(self, model, loader, labels):
-        experiment = make_experiment(model, loader, label_extractor=None)
-        result = experiment.run_batch(0, 0, 0, data_ids=[0, 1])
-        assert torch.equal(result["labels"], labels[:2])
-
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AttributeError,
-        reason="Known defect: get_explainers_ranks assumes tensors where the cache "
-        "holds tuples, and calls a method that does not exist.",
-    )
-    def test_explainers_can_be_ranked_by_their_evaluations(self, experiment):
-        for explainer_id in (0, 1):
-            experiment.run_batch(explainer_id, 0, 0, data_ids=[0, 1, 2])
-
-        ranks = experiment.get_explainers_ranks()
-
-        assert ranks is not None and len(ranks) == 2
-
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="Known defect: get_targets_flattened treats the targets of all requested "
-        "samples as one batch and fails when they span several batches.",
-    )
     def test_targets_of_several_batches_are_listed_per_sample(self, experiment):
         data_ids = [0, 1, 2, 3, 4, 5]
         experiment.predict_batch(data_ids)
         assert len(experiment.get_targets_flattened(data_ids)) == 6
 
-    @pytest.mark.xfail(
-        strict=True,
-        raises=AssertionError,
-        reason="Known defect: Sensitivity compares the post-processed map with the raw "
-        "attributions of the perturbed inputs, so pooling alone looks like a change.",
-    )
+
+class TestDataSources:
+    """``data`` may be a dataset, a list of samples or a tensor of inputs as well."""
+
+    DATA_IDS = [4, 1]
+
+    @pytest.mark.parametrize("as_list", [False, True], ids=["dataset", "list"])
+    def test_labelled_samples_give_the_results_of_their_loader(
+        self, model, loader, experiment, as_list
+    ):
+        data = list(loader.dataset) if as_list else loader.dataset
+        expected = experiment.run_batch(1, 0, 0, self.DATA_IDS)
+
+        result = make_experiment(model, data).run_batch(1, 0, 0, self.DATA_IDS)
+
+        for key in ("inputs", "labels", "outputs", "targets", "explanation", "evaluation"):
+            assert torch.equal(result[key], expected[key])
+
+    def test_a_tensor_of_inputs_gives_the_results_of_a_loader(self, model, images, experiment):
+        expected = experiment.run_batch(1, 0, 0, self.DATA_IDS)
+        from_tensor = make_experiment(
+            model,
+            images,
+            input_extractor=lambda batch: batch,
+            label_extractor=lambda batch: None,
+        )
+
+        result = from_tensor.run_batch(1, 0, 0, self.DATA_IDS)
+
+        assert result["labels"] is None
+        for key in ("inputs", "outputs", "targets", "explanation", "evaluation"):
+            assert torch.equal(result[key], expected[key])
+
+    def test_every_sample_of_a_tensor_is_used_by_default(self, model, images):
+        experiment = make_experiment(model, images, input_extractor=lambda batch: batch)
+        assert experiment.run_batch(0, 0, 0)["evaluation"].shape == (N_SAMPLES,)
+
+
+class TestRanks:
+    def test_explainers_can_be_ranked_by_their_evaluations(self, model, loader):
+        # Complexity is better when lower, so the explainer with the lower
+        # score on a sample gets rank 0 for it.
+        experiment = make_experiment(model, loader, metrics=[Complexity(model)])
+        data_ids = list(range(N_SAMPLES))
+        scores = torch.stack([
+            experiment.run_batch(explainer_id, 0, 0, data_ids)["evaluation"]
+            for explainer_id in (0, 1)
+        ])
+
+        ranks = experiment.get_explainers_ranks()
+
+        assert torch.equal(torch.tensor(ranks), scores.argsort(0).argsort(0))
+
+    def test_ranks_use_the_evaluations_of_the_chosen_post_processor(self, model, loader):
+        experiment = make_experiment(model, loader, metrics=[Complexity(model)])
+        data_ids = list(range(N_SAMPLES))
+        scores = torch.stack([
+            experiment.run_batch(explainer_id, 1, 0, data_ids)["evaluation"]
+            for explainer_id in (0, 1)
+        ])
+
+        ranks = experiment.get_explainers_ranks(postprocessor_id=1)
+
+        assert torch.equal(torch.tensor(ranks), scores.argsort(0).argsort(0))
+
+
+class TestSensitivity:
+    """Sensitivity explains noisy copies of every sample. It is given the
+    post-processor of the experiment, so that it compares like with like.
+    """
+
     def test_a_constant_explanation_is_not_sensitive_after_pooling(self, model, loader):
         experiment = make_experiment(
             model, loader, explainers=[ConstantExplainer(model)], metrics=[Sensitivity(model)]

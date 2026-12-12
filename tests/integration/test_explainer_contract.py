@@ -17,6 +17,7 @@ from pnpxai.explainers import (
     IntegratedGradients,
     KernelShap,
     Lime,
+    LRPBase,
     LRPEpsilonAlpha2Beta1,
     LRPEpsilonGammaBox,
     LRPEpsilonPlus,
@@ -66,23 +67,6 @@ TUNED = {
 
 def name_of(explainer_type):
     return explainer_type.__name__
-
-
-def with_known_defects(explainers, affected, reason, raises=AssertionError):
-    """Parametrize over explainers, marking the affected ones as expected failures."""
-    return pytest.mark.parametrize(
-        "explainer_type",
-        [
-            pytest.param(
-                explainer,
-                id=name_of(explainer),
-                marks=pytest.mark.xfail(strict=True, raises=raises, reason=reason)
-                if explainer in affected
-                else (),
-            )
-            for explainer in explainers
-        ],
-    )
 
 
 @pytest.fixture
@@ -176,11 +160,7 @@ def test_stochastic_explainers_depend_on_the_seed(explainer_type, model, images,
     assert not torch.equal(first, second)
 
 
-@with_known_defects(
-    CNN_EXPLAINERS,
-    affected=(RAP,),
-    reason="Known defect: RAP explains the predicted class and ignores the targets argument.",
-)
+@pytest.mark.parametrize("explainer_type", CNN_EXPLAINERS, ids=name_of)
 def test_the_explanation_depends_on_the_target(explainer_type, model, images):
     explainer = explainer_type(model)
     torch.manual_seed(3)
@@ -191,53 +171,21 @@ def test_the_explanation_depends_on_the_target(explainer_type, model, images):
     assert not torch.allclose(for_class_0, for_class_1)
 
 
-@with_known_defects(
-    CNN_EXPLAINERS,
-    affected=(GradCam, GuidedGradCam, GradientXInput, RAP),
-    reason="Known defect: the returned attributions are still attached to the autograd graph.",
-)
+@pytest.mark.parametrize("explainer_type", CNN_EXPLAINERS, ids=name_of)
 def test_attributions_are_detached(explainer_type, model, images, targets):
     assert not explainer_type(model).attribute(images, targets).requires_grad
 
 
-@with_known_defects(
-    CNN_EXPLAINERS,
-    affected=(IntegratedGradients,),
-    reason="Known defect: IntegratedGradients returns float64 maps for float32 inputs.",
-)
+@pytest.mark.parametrize("explainer_type", CNN_EXPLAINERS, ids=name_of)
 def test_attributions_keep_the_input_dtype(explainer_type, model, images, targets):
     assert explainer_type(model).attribute(images, targets).dtype == images.dtype
 
 
-CAM_EXPLAINERS = (GradCam, GuidedGradCam)
-GRAD_CAM_IGNORES_ITS_LAYER = (
-    "Known defect: GradCam.attribute searches for the target layer itself instead of "
-    "reading its layer property, so set_target_layer has no effect and a model "
-    "without a convolution does not get the explanatory error."
-)
-
-
+@pytest.mark.parametrize("explainer_type", [GradCam, GuidedGradCam], ids=name_of)
 class TestCamTargetLayer:
-    @pytest.mark.parametrize(
-        "explainer_type",
-        [
-            pytest.param(
-                GradCam,
-                marks=pytest.mark.xfail(
-                    strict=True,
-                    raises=NoCamTargetLayerAndNotTraceableError,
-                    reason="Known defect: GradCam never initialises the attribute behind "
-                    "its layer property, so reading the property always fails.",
-                ),
-            ),
-            GuidedGradCam,
-        ],
-        ids=name_of,
-    )
     def test_defaults_to_the_layer_before_the_last_pool(self, explainer_type, model):
         assert explainer_type(model).layer is model.relu2
 
-    @with_known_defects(CAM_EXPLAINERS, affected=(GradCam,), reason=GRAD_CAM_IGNORES_ITS_LAYER)
     def test_a_layer_set_by_the_user_changes_the_explanation(
         self, explainer_type, model, images, targets
     ):
@@ -249,18 +197,12 @@ class TestCamTargetLayer:
             earlier.attribute(images, targets), explainer.attribute(images, targets)
         )
 
-    @with_known_defects(CAM_EXPLAINERS, affected=(GradCam,), reason=GRAD_CAM_IGNORES_ITS_LAYER)
     def test_a_model_without_convolution_is_told_to_set_the_layer(self, explainer_type):
         flat_model = linear_classifier().eval()
         inputs, targets = torch.randn(2, 3, 8, 8), torch.tensor([0, 1])
 
         with pytest.raises(NoCamTargetLayerAndNotTraceableError):
-            try:
-                explainer_type(flat_model).attribute(inputs, targets)
-            except StopIteration:
-                # Re-raised as an assertion: a StopIteration that leaves a test
-                # breaks the generators pytest runs the test in.
-                raise AssertionError("a bare StopIteration left the explainer") from None
+            explainer_type(flat_model).attribute(inputs, targets)
 
 
 @pytest.mark.parametrize("explainer_type", sorted(TUNED, key=name_of), ids=name_of)
@@ -280,11 +222,8 @@ class TestTunables:
 
 # Guided Grad-CAM is left out: its two interpolation modes, "nearest" and
 # "area", coincide when a map is upsampled by a whole factor, as it is here.
-@with_known_defects(
-    sorted(set(TUNED) - {GuidedGradCam}, key=name_of),
-    affected=(LRPUniformEpsilon, LRPEpsilonPlus, LRPEpsilonGammaBox, LRPEpsilonAlpha2Beta1),
-    reason="Known defect: LRP builds its zennit composite in the constructor, so parameters "
-    "changed with set_kwargs, as the optimizer does, have no effect.",
+@pytest.mark.parametrize(
+    "explainer_type", sorted(set(TUNED) - {GuidedGradCam}, key=name_of), ids=name_of
 )
 def test_a_tuned_parameter_changes_the_explanation(explainer_type, model, images, targets):
     torch.manual_seed(4)
@@ -295,7 +234,7 @@ def test_a_tuned_parameter_changes_the_explanation(explainer_type, model, images
     assert not torch.allclose(default, tuned)
 
 
-@pytest.mark.parametrize(
+LRP_PARAMETERS = pytest.mark.parametrize(
     "explainer_type, kwargs",
     [
         (LRPUniformEpsilon, {"epsilon": 0.9}),
@@ -305,6 +244,9 @@ def test_a_tuned_parameter_changes_the_explanation(explainer_type, model, images
     ],
     ids=lambda value: name_of(value) if isinstance(value, type) else "",
 )
+
+
+@LRP_PARAMETERS
 def test_lrp_parameters_take_effect_through_the_constructor(
     explainer_type, kwargs, model, images, targets
 ):
@@ -312,6 +254,28 @@ def test_lrp_parameters_take_effect_through_the_constructor(
     configured = explainer_type(model, **kwargs).attribute(images, targets)
 
     assert not torch.allclose(default, configured)
+
+
+@LRP_PARAMETERS
+def test_lrp_parameters_set_later_equal_parameters_given_to_the_constructor(
+    explainer_type, kwargs, model, images, targets
+):
+    # The optimizer changes parameters with set_kwargs.
+    set_later = explainer_type(model).set_kwargs(**kwargs).attribute(images, targets)
+    configured = explainer_type(model, **kwargs).attribute(images, targets)
+
+    assert torch.equal(set_later, configured)
+
+
+def test_lrp_uses_a_composite_given_explicitly(model, images, targets):
+    reference = LRPEpsilonPlus(model, epsilon=0.9)
+    expected = reference.attribute(images, targets)
+
+    with_base_class = LRPBase(model, reference.zennit_composite)
+    overridden = LRPUniformEpsilon(model).set_kwargs(zennit_composite=reference.zennit_composite)
+
+    assert torch.equal(with_base_class.attribute(images, targets), expected)
+    assert torch.equal(overridden.attribute(images, targets), expected)
 
 
 @pytest.mark.parametrize("explainer_type", [Gradient, GradientXInput, RAP], ids=name_of)

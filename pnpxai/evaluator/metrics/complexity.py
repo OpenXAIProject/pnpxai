@@ -1,4 +1,4 @@
-from typing import Optional
+from typing import Optional, Tuple, Union
 
 import torch
 import numpy as np
@@ -8,6 +8,7 @@ from scipy.stats import entropy
 from pnpxai.core._types import Model
 from pnpxai.explainers.base import Explainer
 from pnpxai.evaluator.metrics.base import Metric
+from pnpxai.utils import format_into_tuple, format_out_tuple_if_single
 
 
 class Complexity(Metric):
@@ -38,24 +39,30 @@ class Complexity(Metric):
 
     def evaluate(
         self,
-        inputs: torch.Tensor,
+        inputs: Union[torch.Tensor, Tuple[torch.Tensor]],
         targets: torch.Tensor,
-        attributions: Optional[torch.Tensor] = None,
-    ) -> torch.Tensor:
+        attributions: Optional[Union[torch.Tensor, Tuple[torch.Tensor]]] = None,
+    ) -> Union[torch.Tensor, Tuple[torch.Tensor]]:
         """
         Evaluate the explainer's complexity based on their probability masses.
 
         Args:
-            inputs (Optional[Tensor]): The input tensors to the model.
+            inputs (Optional[Union[Tensor, Tuple[Tensor]]]): The input tensors to the model.
             targets (Optional[Tensor]): The target labels for the inputs.
-            attributions (Optional[Tensor]): The attributions for the inputs.
+            attributions (Optional[Union[Tensor, Tuple[Tensor]]]): The attributions for the inputs.
 
         Returns:
-            Tensor: A tensor of the complexity evaluations.
+            Union[Tensor, Tuple[Tensor]]: A tensor of the complexity evaluations. For a tuple of
+                attributions, as of a model with several inputs, a tuple with one tensor for each.
         """
         attributions = self._get_attributions(inputs, targets, attributions)
+        evaluations = tuple(
+            self._evaluate_attributions(attrs) for attrs in format_into_tuple(attributions)
+        )
+        return format_out_tuple_if_single(evaluations)
 
-        assert attributions.ndim in [3, 4], "Must have 2D or 3D attributions"
+    def _evaluate_attributions(self, attributions: torch.Tensor) -> torch.Tensor:
+        assert attributions.ndim in [2, 3, 4], "Must have 1D, 2D or 3D attributions"
         if attributions.ndim == 4:
             attributions = rgb_to_grayscale(attributions)
         evaluations = []

@@ -79,7 +79,7 @@ class VarGrad(SmoothGrad):
 				return_squared=True,
 			)
 		vargrads = tuple(
-			avg_grad_sq - avg_grad for avg_grad_sq, avg_grad in zip(
+			avg_grad_sq - avg_grad.pow(2) for avg_grad_sq, avg_grad in zip(
 				format_into_tuple(avg_grads_sq),
 				format_into_tuple(avg_grads),
 			)

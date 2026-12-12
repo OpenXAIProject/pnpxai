@@ -45,19 +45,6 @@ def metric_id(experiment, metric_type):
     return [type(metric) for metric in experiment.manager.metrics].index(metric_type)
 
 
-def explainer_cases(known_defects):
-    """One case per recommended explainer, with the known failures marked."""
-    return [
-        pytest.param(
-            name,
-            marks=pytest.mark.xfail(strict=True, **known_defects[name])
-            if name in known_defects
-            else (),
-        )
-        for name in RECOMMENDED
-    ]
-
-
 @pytest.fixture
 def experiment():
     return build_experiment()
@@ -92,18 +79,7 @@ class TestSetup:
 
 
 class TestExplainAndEvaluate:
-    @pytest.mark.parametrize(
-        "name",
-        explainer_cases(
-            {
-                "GradCam": dict(
-                    raises=NotImplementedError,
-                    reason="Known defect: Grad-CAM is recommended for time series, but its "
-                    "default bilinear interpolation only accepts images.",
-                )
-            }
-        ),
-    )
+    @pytest.mark.parametrize("name", RECOMMENDED)
     def test_every_recommended_explainer_runs_with_every_metric(self, experiment, name):
         for metric in range(len(experiment.manager.metrics)):
             result = experiment.run_batch(explainer_id(experiment, name), 0, metric, DATA_IDS)
@@ -118,13 +94,26 @@ class TestExplainAndEvaluate:
         result = experiment.run_batch(explainer_id(experiment, "Gradient"), 0, 0, DATA_IDS)
         assert torch.equal(result["postprocessed"], result["explanation"])
 
-    def test_grad_cam_works_with_linear_interpolation(self, experiment):
+    @pytest.mark.parametrize("mode", ["bilinear", "bicubic", "linear"])
+    def test_grad_cam_upsamples_a_series_in_every_mode(self, experiment, mode):
+        # "bilinear" and "bicubic" are the modes the optimizer chooses from.
         grad_cam = experiment.manager.get_explainer_by_id(explainer_id(experiment, "GradCam"))
-        added = experiment.manager.add_explainer(grad_cam.set_kwargs(interpolate_mode="linear"))
+        added = experiment.manager.add_explainer(grad_cam.set_kwargs(interpolate_mode=mode))
 
         result = experiment.run_batch(added, 0, metric_id(experiment, Complexity), DATA_IDS)
 
         assert result["explanation"].shape == (3, 1, SERIES_LENGTH)
+
+    def test_grad_cam_bilinear_on_a_series_is_linear_interpolation(self, experiment):
+        grad_cam = experiment.manager.get_explainer_by_id(explainer_id(experiment, "GradCam"))
+        inputs = experiment.manager.batch_data_by_ids(DATA_IDS)[0]
+        targets = experiment.predict_batch(DATA_IDS).argmax(-1)
+
+        assert torch.allclose(
+            grad_cam.attribute(inputs, targets),
+            grad_cam.set_kwargs(interpolate_mode="linear").attribute(inputs, targets),
+            atol=1e-6,
+        )
 
 
 class TestOptimize:
@@ -167,12 +156,6 @@ class TestMultivariateSeries:
         assert result["evaluation"].isfinite().all()
 
     @pytest.mark.parametrize("name", SAMPLING_BASED)
-    @pytest.mark.xfail(
-        strict=True,
-        raises=RuntimeError,
-        reason="Known defect: the default time-series feature mask is built for one "
-        "channel, so LIME and KernelSHAP fail on multivariate series.",
-    )
     def test_sampling_explainers_handle_several_channels(self, experiment, name):
         result = experiment.run_batch(
             explainer_id(experiment, name), 0, metric_id(experiment, AbPC), DATA_IDS

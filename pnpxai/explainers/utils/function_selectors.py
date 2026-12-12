@@ -51,8 +51,10 @@ class FunctionSelector:
         data: Optional[Dict[str, Callable]] = None,
         default_kwargs: Optional[Dict[str, Any]] = None,
     ):
-        self._data = data or {}
-        self._default_kwargs = default_kwargs or {}
+        # Copied, so that adding a function to one selector does not add it
+        # to every selector built from the same registry.
+        self._data = dict(data or {})
+        self._default_kwargs = dict(default_kwargs or {})
 
     @property
     def choices(self):

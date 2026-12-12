@@ -37,6 +37,14 @@ def default_target_extractor(y):
     return y.argmax(-1)
 
 
+def _evaluation_to_float(evaluation) -> float:
+    # A cached evaluation is None, or holds one score per model input.
+    if evaluation is None:
+        return float('nan')
+    scores = [float(score) for score in format_into_tuple(evaluation)]
+    return sum(scores) / len(scores)
+
+
 class Experiment(Observable):
     """
     A class representing an experiment for model interpretability.
@@ -95,7 +103,7 @@ class Experiment(Observable):
             else default_input_extractor
         self.label_extractor = label_extractor \
             if label_extractor is not None \
-            else default_target_extractor
+            else default_label_extractor
         self.target_extractor = target_extractor \
             if target_extractor is not None \
             else default_target_extractor
@@ -137,8 +145,7 @@ class Experiment(Observable):
 
         Note: The input parameters allow for flexibility in specifying subset of data, explainer, postprocessor and metric to process.
         """
-        data_ids = data_ids if data_ids is not None else self.manager.get_data_ids(
-            data_ids)
+        data_ids = data_ids if data_ids is not None else self.manager.get_data_ids()
 
         self.predict_batch(data_ids)
         self.explain_batch(data_ids, explainer_id)
@@ -291,9 +298,10 @@ class Experiment(Observable):
             postprocessed = self.postprocess_batch(
                 data_ids_eval, explainer_id, postprocessor_id)
             explainer = self.manager.get_explainer_by_id(explainer_id)
+            postprocessor = self.manager.get_postprocessor_by_id(postprocessor_id)
             metric = self.manager.get_metric_by_id(metric_id)
-            evaluations = metric.set_explainer(explainer).evaluate(
-                inputs, targets, postprocessed)
+            metric = metric.set_explainer(explainer).set_postprocessor(postprocessor)
+            evaluations = metric.evaluate(inputs, targets, postprocessed)
             self.manager.cache_evaluations(
                 explainer_id, postprocessor_id, metric_id,
                 data_ids_eval, evaluations
@@ -305,7 +313,7 @@ class Experiment(Observable):
     def _get_targets(self, data_ids):
         if self.target_labels:
             return self.label_extractor(self.manager.batch_data_by_ids(data_ids))
-        outputs = self.manager.batch_outputs_by_ids(data_ids)
+        outputs = self.predict_batch(data_ids)
         return self.target_extractor(outputs)
 
     def optimize(
@@ -332,7 +340,7 @@ class Experiment(Observable):
             timeout (Optional[float]): A float to specify the timeout for optimization. Ignored, if `n_trials` is specified.
 
         Returns:
-            The Experiment instance with updated results and state.
+            The optimized explainer and postprocessor, bound to the model of the experiment, and the Optuna study.
 
         This method orchestrates the experiment by configuring the manager, obtaining explainer and metric instances,
         processing data, generating explanations, and evaluating metrics. It then saves the results in the manager.
@@ -370,11 +378,13 @@ class Experiment(Observable):
             timeout=timeout,
             n_jobs=1,
         )
-        opt_explainer = study.best_trial.user_attrs['explainer']
-        opt_postprocessor = study.best_trial.user_attrs['postprocessor']
+        # `study.best_trial` is a deep copy: its explainer is bound to a copy
+        # of the model. The trial kept by the study holds the explainer itself,
+        # which the experiment can explain and evaluate with.
+        best_trial = study.get_trials(deepcopy=False)[study.best_trial.number]
         return OptimizationOutput(
-            explainer=opt_explainer,
-            postprocessor=opt_postprocessor,
+            explainer=best_trial.user_attrs['explainer'],
+            postprocessor=best_trial.user_attrs['postprocessor'],
             study=study,
         )
 
@@ -441,12 +451,9 @@ class Experiment(Observable):
         """
         if self.target_labels:
             return self.get_labels_flattened(data_ids)
-        data, _ = self.manager.get_data(data_ids)
-        targets = [self._get_targets(data_ids)]
-        return self.manager.flatten_if_batched(targets, data)
-        # targets = [self.label_extractor(datum) for datum in data] \
-        #     if self.target_labels else [self._get_targets(data_ids)]
-        # return self.manager.flatten_if_batched(targets, data)
+        data_ids = data_ids if data_ids is not None else self.manager.get_data_ids()
+        outputs = self.manager.batch_outputs_by_ids(data_ids)
+        return list(self.target_extractor(outputs))
 
     def get_outputs_flattened(self, data_ids: Optional[Sequence[int]] = None) -> Sequence[Tensor]:
         """
@@ -512,9 +519,12 @@ class Experiment(Observable):
 
         return formatted
 
-    def get_explainers_ranks(self) -> Optional[Sequence[Sequence[int]]]:
+    def get_explainers_ranks(self, postprocessor_id: int = 0) -> Optional[Sequence[Sequence[int]]]:
         """
         Calculate and return rankings for explainers based on evaluations.
+
+        Args:
+            postprocessor_id (int): ID of the postprocessor whose evaluations are ranked.
 
         Returns:
             Rankings of explainers. Returns None if rankings cannot be calculated.
@@ -522,11 +532,14 @@ class Experiment(Observable):
         This method calculates rankings for explainers based on evaluations and metric scores. It considers
         metric priorities and sorting preferences to produce rankings.
         """
+        _, explainer_ids = self.manager.get_explainers()
+        metrics, metric_ids = self.manager.get_metrics()
         evaluations = [[[
-            data_evaluation.detach().cpu() if data_evaluation is not None else None
-            for data_evaluation in metric_data
-        ]for metric_data in explainer_data
-        ]for explainer_data in self.get_evaluations_flattened()]
+            _evaluation_to_float(data_evaluation)
+            for data_evaluation in self.manager.get_flat_evaluations(
+                explainer_id, postprocessor_id, metric_id)
+        ] for metric_id in metric_ids
+        ] for explainer_id in explainer_ids]
         # (explainers, metrics, data)
         evaluations = np.array(evaluations, dtype=float)
         evaluations = np.nan_to_num(evaluations, nan=-np.inf)
@@ -537,7 +550,7 @@ class Experiment(Observable):
         n_explainers = evaluations.shape[0]
         metric_name_to_idx = {}
 
-        for idx, metric in enumerate(self.get_current_metrics()):
+        for idx, metric in enumerate(metrics):
             metric_name = class_to_string(metric)
             evaluations[:, idx, :] = evaluations[:, idx, :]
             if EVALUATION_METRIC_REVERSE_SORT.get(metric_name, False):

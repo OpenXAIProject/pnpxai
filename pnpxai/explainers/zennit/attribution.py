@@ -205,7 +205,7 @@ class LayerSmoothGradient(LayerGradient):
             if return_squared:
                 results_sq = tuple(
                     result_sq+grad.pow(2)/self.n_iter
-                    for result_sq, grad in zip(results, grads)
+                    for result_sq, grad in zip(results_sq, grads)
                 )
         if return_squared:
             return results, results_sq

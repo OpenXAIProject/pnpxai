@@ -128,7 +128,9 @@ class PixelFlipping(Metric):
             probs = [_extract_target_probs(init_probs, targets)]
             preds = [init_preds]
             for step in range(1, self.n_steps):
-                n_flipped = n_flipped_per_step * step
+                # With fewer features than steps, the last features are
+                # reached before the last step.
+                n_flipped = torch.minimum(n_flipped_per_step * step, valid_n_features)
                 if step + 1 == self.n_steps:
                     n_flipped = valid_n_features
                 is_index_of_flipped = (

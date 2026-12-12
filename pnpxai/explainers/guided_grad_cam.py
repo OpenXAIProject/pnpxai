@@ -39,9 +39,13 @@ class GuidedGradCam(Explainer):
 
     @property
     def layer(self):
+        if self._layer is not None:
+            return self._layer
         try:
-            return self._layer or find_cam_target_layer(self.model)
-        except:
+            layer = find_cam_target_layer(self.model)
+        except Exception:
+            layer = None
+        if layer is None:
             raise NoCamTargetLayerAndNotTraceableError(
                 'You did not set cam target layer and',
                 'it does not automatically determined.',
@@ -49,6 +53,7 @@ class GuidedGradCam(Explainer):
                 '`Explainer.set_target_layer(layer: nn.Module)`',
                 'before attribute.'
             )
+        return layer
 
     def set_target_layer(self, layer: Module):
         return self.set_kwargs(_layer=layer)
@@ -76,7 +81,7 @@ class GuidedGradCam(Explainer):
             target=targets,
             interpolate_mode=self.interpolate_mode,
         )
-        return attrs
+        return attrs.detach()
 
     def get_tunables(self) -> Dict[str, Tuple[type, dict]]:
         """

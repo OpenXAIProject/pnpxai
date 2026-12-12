@@ -86,8 +86,9 @@ class Linear(RelPropSeparate):
         C2 = px * self.gradprop(Z2, px, S2)[0]
         C3 = nx * self.gradprop(Z3, nx, S3)[0]
         C4 = nx * self.gradprop(Z4, nx, S4)[0]
-        bp = self.module.bias * pd * safe_divide(Pos, Pos + Neg)
-        bn = self.module.bias * pd * safe_divide(Neg, Pos + Neg)
+        bias = self.module.bias if self.module.bias is not None else 0.
+        bp = bias * pd * safe_divide(Pos, Pos + Neg)
+        bn = bias * pd * safe_divide(Neg, Pos + Neg)
         Sb1 = safe_divide(bp, Z1)
         Sb2 = safe_divide(bn, Z2)
         Cb1 = px * self.gradprop(Z1, px, Sb1)[0]
