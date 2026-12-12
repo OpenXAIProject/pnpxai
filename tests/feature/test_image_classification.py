@@ -20,10 +20,19 @@ from pnpxai.explainers.utils.postprocess import Identity, PostProcessor, SumAbs
 from tests.toy_models import SmallCNN, TinyViT, labelled_loader, quadrant_images
 
 RECOMMENDED_FOR_CNN = [
-    "GradCam", "Gradient", "GradientXInput", "GuidedGradCam", "IntegratedGradients",
+    "AE", "GradCam", "Gradient", "GradientXInput", "GuidedGradCam", "IntegratedGradients",
     "KernelShap", "LRPEpsilonAlpha2Beta1", "LRPEpsilonGammaBox", "LRPEpsilonPlus",
-    "LRPUniformEpsilon", "Lime", "RAP", "SmoothGrad", "VarGrad",
+    "LRPUniformEpsilon", "Lime", "RAP", "SmoothGrad", "UCAG", "VarGrad",
 ]
+# UCAG enlarges the crops it explains, and SmallCNN accepts one input size only.
+KNOWN_DEFECTS = {
+    "UCAG": pytest.mark.xfail(
+        strict=True,
+        raises=RuntimeError,
+        reason="Known defect: UCAG is recommended for every CNN, but it enlarges its "
+        "crops, and a model with a linear layer of fixed width rejects their size.",
+    ),
+}
 # LIME and KernelSHAP fit a surrogate on random samples; on a tiny model a
 # map can come out flat, which leaves correlation-based scores undefined.
 SAMPLING_BASED = ("KernelShap", "Lime")
@@ -117,7 +126,10 @@ class TestSetup:
 
 
 class TestExplainAndEvaluate:
-    @pytest.mark.parametrize("name", RECOMMENDED_FOR_CNN)
+    @pytest.mark.parametrize(
+        "name",
+        [pytest.param(name, marks=KNOWN_DEFECTS.get(name, ())) for name in RECOMMENDED_FOR_CNN],
+    )
     def test_every_recommended_explainer_runs_with_every_metric(self, experiment, name):
         pooled = postprocessor_id(experiment, SumAbs, Identity)
 

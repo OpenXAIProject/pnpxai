@@ -295,14 +295,11 @@ class TimeSeriesModality(Modality):
         pooling_fn_selector (Optional[FunctionSelector]): Selector of pooling methods for the modality's explainers. If None selected, POOLING_FUNCTIONS_FOR_TIME_SERIES will be used.
         normalization_fn_selector (Optional[FunctionSelector]): Selector of normalization methods for the modality's explainers. If None selected, NORMALIZATION_FUNCTIONS_FOR_TIME_SERIES will be used.
     """
-    # UCAG crops and enlarges 2D images
+    # UCAG crops and enlarges 2D images, and AE propagates relevance through
+    # 2D image convolutions only
     EXPLAINERS = tuple(
         explainer for explainer in AVAILABLE_EXPLAINERS
-        if explainer is not UCAG
-    # AE propagates relevance through 2D image convolutions only
-    EXPLAINERS = tuple(
-        explainer for explainer in AVAILABLE_EXPLAINERS
-        if explainer is not AE
+        if explainer not in (UCAG, AE)
     )
 
     def __init__(
