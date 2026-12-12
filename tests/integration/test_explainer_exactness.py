@@ -23,6 +23,7 @@ from pnpxai.explainers import (
     IntegratedGradients,
     KernelShap,
     Lime,
+    LRPEpsilonAlpha2Beta1,
     LRPEpsilonGammaBox,
     LRPEpsilonPlus,
     LRPUniformEpsilon,
@@ -42,11 +43,14 @@ from pnpxai.explainers.utils.baselines import (
 from pnpxai.explainers.utils.feature_masks import FeatureMaskFunction
 from tests.toy_models import (
     VOCAB_SIZE,
+    DenseLayerCNN,
+    OutOfOrderCNN,
     SmallCNN,
     TinyViT,
     linear_classifier,
     quadrant_images,
     random_token_ids,
+    with_batch_norm_statistics,
 )
 
 SHAPE = (3, 8, 8)
@@ -239,6 +243,50 @@ class TestBiasFreeReluNetwork:
 
     def test_rap_supports_a_head_without_bias(self, model, images, predictions):
         assert RAP(model).attribute(images, predictions).shape == images.shape
+
+
+class TestLRPWithBatchNorm:
+    """For the time of an attribution, LRP merges each batch norm into the layer
+    that feeds it. Which layer that is follows from the flow of data, not from
+    the order in which the layers are registered.
+    """
+
+    LRP = [LRPUniformEpsilon, LRPEpsilonPlus, LRPEpsilonGammaBox, LRPEpsilonAlpha2Beta1]
+
+    @staticmethod
+    def same_parameters(state, other):
+        return state.keys() == other.keys() and all(
+            torch.equal(state[name], other[name]) for name in state
+        )
+
+    @pytest.fixture
+    def images(self):
+        return torch.randn(4, 3, 8, 8)
+
+    @pytest.mark.parametrize("explainer_type", LRP)
+    def test_the_order_of_registration_does_not_change_the_explanation(
+        self, explainer_type, images
+    ):
+        model = with_batch_norm_statistics(OutOfOrderCNN())
+        targets = model(images).argmax(-1)
+
+        attributions = explainer_type(model).attribute(images, targets)
+
+        expected = explainer_type(model.in_order()).attribute(images, targets)
+        assert torch.allclose(attributions, expected, atol=1e-6)
+        assert attributions.abs().sum() > 0
+
+    @pytest.mark.parametrize("explainer_type", LRP)
+    def test_a_dense_layer_is_explained_and_left_as_it_was(self, explainer_type, images):
+        model = with_batch_norm_statistics(DenseLayerCNN())
+        before = copy.deepcopy(model.state_dict())
+        targets = model(images).argmax(-1)
+
+        attributions = explainer_type(model).attribute(images, targets)
+
+        assert attributions.shape == images.shape
+        assert attributions.isfinite().all() and attributions.abs().sum() > 0
+        assert self.same_parameters(model.state_dict(), before)
 
 
 class TestRAPOperations:

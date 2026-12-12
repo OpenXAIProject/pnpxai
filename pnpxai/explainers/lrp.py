@@ -17,7 +17,7 @@ from zennit.composites import (
 )
 from zennit.types import Linear
 from zennit.rules import Epsilon
-from zennit.canonizers import SequentialMergeBatchNorm, Canonizer
+from zennit.canonizers import Canonizer
 
 from pnpxai.core.detector.types import Linear, Convolution, LSTM, RNN, Attention
 from pnpxai.explainers.attentions.module_converters import default_attention_converters
@@ -25,6 +25,7 @@ from pnpxai.explainers.attentions.rules import ConservativeAttentionPropagation
 from pnpxai.explainers.zennit.attribution import Gradient, LayerGradient
 from pnpxai.explainers.zennit.rules import LayerNormRule
 from pnpxai.explainers.zennit.base import ZennitExplainer
+from pnpxai.explainers.zennit.canonizers import DataFlowMergeBatchNorm
 from pnpxai.explainers.zennit.layer import StackAndSum
 from pnpxai.explainers.utils import captum_wrap_model_input
 from pnpxai.explainers.types import ForwardArgumentExtractor, TargetLayerOrListOfTargetLayers
@@ -470,7 +471,7 @@ def transformer_layer_map(stabilizer: float = 1e-6):
 
 
 def canonizers_base():
-    return [SequentialMergeBatchNorm()]
+    return [DataFlowMergeBatchNorm()]
 
 
 def _replace_add_function_with_sum_module(model: Module) -> fx.GraphModule:

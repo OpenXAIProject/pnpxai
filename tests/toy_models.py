@@ -51,6 +51,80 @@ class CountingCNN(SmallCNN):
         return super().forward(x)
 
 
+class DenseLayerCNN(nn.Module):
+    """A dense layer as in DenseNet: ``norm1`` is registered right after
+    ``conv0`` and ``norm_out`` right after ``conv2``, and both normalize a
+    concatenation of features, not what the convolution before them gives.
+    """
+
+    def __init__(self, n_classes: int = 3):
+        super().__init__()
+        self.stem = nn.Conv2d(3, 4, 3, padding=1)
+        self.norm0 = nn.BatchNorm2d(4)
+        self.relu0 = nn.ReLU()
+        self.conv0 = nn.Conv2d(4, 4, 3, padding=1, bias=False)
+        self.norm1 = nn.BatchNorm2d(8)
+        self.relu1 = nn.ReLU()
+        self.conv1 = nn.Conv2d(8, 6, 1, bias=False)
+        self.norm2 = nn.BatchNorm2d(6)
+        self.relu2 = nn.ReLU()
+        self.conv2 = nn.Conv2d(6, 4, 3, padding=1, bias=False)
+        self.norm_out = nn.BatchNorm2d(12)
+        self.relu_out = nn.ReLU()
+        self.pool = nn.AdaptiveAvgPool2d(1)
+        self.flatten = nn.Flatten()
+        self.fc = nn.Linear(12, n_classes)
+
+    def forward(self, x):
+        x = self.relu0(self.norm0(self.stem(x)))
+        x = torch.cat([x, self.conv0(x)], 1)
+        new = self.conv2(self.relu2(self.norm2(self.conv1(self.relu1(self.norm1(x))))))
+        x = self.relu_out(self.norm_out(torch.cat([x, new], 1)))
+        return self.fc(self.flatten(self.pool(x)))
+
+
+class OutOfOrderCNN(nn.Module):
+    """A network whose layers are not registered in the order of their use:
+    ``second`` is registered right before a batch norm of its own width that
+    normalizes what ``first`` gives.
+    """
+
+    def __init__(self, n_classes: int = 3):
+        super().__init__()
+        self.first = nn.Conv2d(3, 4, 3, padding=1)
+        self.second = nn.Conv2d(4, 4, 3, padding=1)
+        self.norm = nn.BatchNorm2d(4)
+        self.relu1 = nn.ReLU()
+        self.relu2 = nn.ReLU()
+        self.pool = nn.AdaptiveAvgPool2d(1)
+        self.flatten = nn.Flatten()
+        self.fc = nn.Linear(4, n_classes)
+
+    def forward(self, x):
+        x = self.relu1(self.norm(self.first(x)))
+        return self.fc(self.flatten(self.pool(self.relu2(self.second(x)))))
+
+    def in_order(self) -> nn.Sequential:
+        """The same layers, registered in the order of their use."""
+        return nn.Sequential(
+            self.first, self.norm, self.relu1, self.second, self.relu2,
+            self.pool, self.flatten, self.fc,
+        )
+
+
+def with_batch_norm_statistics(model: nn.Module) -> nn.Module:
+    """Give every batch norm statistics and weights that are not the identity,
+    as a trained model has them, and put the model in evaluation mode.
+    """
+    for module in model.modules():
+        if isinstance(module, nn.BatchNorm2d):
+            module.running_mean.normal_()
+            module.running_var.uniform_(0.5, 2.0)
+            nn.init.normal_(module.weight, 1.0, 0.3)
+            nn.init.normal_(module.bias, 0.0, 0.3)
+    return model.eval()
+
+
 def linear_classifier(
     shape: Tuple[int, ...] = (3, 8, 8), n_classes: int = 3, bias: bool = True
 ) -> nn.Sequential:
