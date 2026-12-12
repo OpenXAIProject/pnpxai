@@ -16,6 +16,10 @@ def parse_arg_by_name(name, idx, args=None, kwargs=None, default=None):
     return kwargs.get(name, args[idx] if len(args) > idx else default)
 
 
+class Identity(RelProp):
+    pass
+
+
 class Dropout(RelProp):
     pass
 

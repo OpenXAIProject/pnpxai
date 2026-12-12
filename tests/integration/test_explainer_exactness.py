@@ -13,6 +13,7 @@ import warnings
 import pytest
 import torch
 from torch import nn
+from torch.nn import functional as F
 from zennit.composites import LayerMapComposite
 
 from pnpxai.explainers import (
@@ -272,9 +273,71 @@ class TestRAPOperations:
         def forward(self, x):
             return self.fc(self.activation(x).flatten(1))
 
+    class WithModules(nn.Module):
+        def __init__(self, activation):
+            super().__init__()
+            self.conv = nn.Conv2d(3, 8, 3, padding=1)
+            self.activation = activation()
+            self.pool = nn.AdaptiveAvgPool2d(2)
+            self.norm = nn.LayerNorm(8)
+            self.fc = nn.Linear(32, 3)
+
+        def forward(self, x):
+            x = self.pool(self.activation(self.conv(x)))
+            x = self.norm(x.permute(0, 2, 3, 1))
+            return self.fc(x.flatten(1))
+
+    class WithFunctions(WithModules):
+        def __init__(self, activation, function):
+            super().__init__(activation)
+            self.function = function
+
+        def forward(self, x):
+            x = F.adaptive_avg_pool2d(self.function(self.conv(x)), 2)
+            x = F.layer_norm(torch.permute(x, (0, 2, 3, 1)), (8,), self.norm.weight, self.norm.bias)
+            return self.fc(x.flatten(1))
+
     @pytest.fixture
     def inputs(self):
         return torch.randn(5, self.ROWS, self.COLUMNS)
+
+    @pytest.mark.parametrize(
+        "activation, function",
+        [(nn.ReLU6, F.relu6), (nn.SiLU, F.silu), (nn.Hardswish, F.hardswish), (nn.ELU, F.elu)],
+        ids=["relu6", "silu", "hardswish", "elu"],
+    )
+    def test_functions_get_the_relevance_of_their_modules(self, activation, function):
+        # Pooling, activation, normalization and reordering: once as modules
+        # and methods, once as functions of the same parameters.
+        with_modules = self.WithModules(activation).eval()
+        with_functions = self.WithFunctions(activation, function).eval()
+        with_functions.load_state_dict(with_modules.state_dict())
+        images = torch.randn(4, 3, 8, 8)
+        targets = with_modules(images).argmax(-1)
+        assert torch.equal(with_functions(images), with_modules(images))
+
+        attributions = RAP(with_functions).attribute(images, targets)
+
+        expected = RAP(with_modules).attribute(images, targets)
+        assert torch.allclose(attributions, expected, atol=1e-6)
+        assert attributions.abs().sum() > 0
+
+    def test_an_identity_changes_nothing(self):
+        layers = [
+            nn.Conv2d(3, 8, 3, padding=1), nn.ReLU(), nn.AdaptiveAvgPool2d(2),
+            nn.Flatten(), nn.Linear(32, 3),
+        ]
+        model = nn.Sequential(*layers).eval()
+        with_identities = nn.Sequential(
+            layers[0], nn.Identity(), *layers[1:4], nn.Identity(), layers[4]
+        ).eval()
+        images = torch.randn(4, 3, 8, 8)
+        targets = model(images).argmax(-1)
+
+        attributions = RAP(with_identities).attribute(images, targets)
+
+        assert torch.equal(attributions, RAP(model).attribute(images, targets))
+        assert attributions.abs().sum() > 0
 
     def test_relevance_follows_a_transpose(self, inputs):
         # Two models that compute the same function: one transposes its input,
