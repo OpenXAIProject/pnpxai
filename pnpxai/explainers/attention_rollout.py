@@ -126,6 +126,11 @@ class AttentionRolloutBase(ZennitExplainer):
         """
 
         attn_maps = self.collect_attention_map(inputs, targets)
+        if len(attn_maps[0]) == 0:
+            raise ValueError(
+                f"{type(self).__name__} explains a model through its attention layers, "
+                "and found no attention layer in the model."
+            )
         with torch.no_grad():
             rollout = self.rollout(*attn_maps)
 

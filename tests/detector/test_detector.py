@@ -21,7 +21,9 @@ class TestModelArchitectureDetector:
 
     def _init_module(self, module: nn.Module, args: Sequence[Any]):
         if issubclass(module, BertAttention):
-            return module(BertConfig())
+            # A model chooses the implementation of its attention itself.
+            # A module built on its own has to be told.
+            return module(BertConfig(attn_implementation="eager"))
         if issubclass(module, VisualBertAttention):
             return module(VisualBertConfig())
         if issubclass(module, ViltAttention):

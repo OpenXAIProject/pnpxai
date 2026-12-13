@@ -1,5 +1,6 @@
 from typing import Callable, Optional, Tuple, List
 import itertools
+import warnings
 
 from torch.nn.modules import Module
 from torch.utils.data import DataLoader
@@ -83,12 +84,23 @@ class AutoExplanation(Experiment):
     def _load_default_explainers(self, model):
         explainers = []
         for explainer_type in self.recommended.explainers:
-            explainer = explainer_type(model=model)
+            try:
+                explainer = explainer_type(model=model)
+            except Exception as error:
+                # The recommendation follows from the types of the layers alone.
+                # An explainer can still be unable to work with the model.
+                warnings.warn(
+                    f"{explainer_type.__name__} is recommended for the detected architecture, "
+                    f"but cannot be set up for this model and is left out "
+                    f"({type(error).__name__}: {error})"
+                )
+                continue
             default_kwargs = self._generate_default_kwargs_for_explainer()
             for k, v in default_kwargs.items():
                 if hasattr(explainer, k):
                     explainer = explainer.set_kwargs(**{k: v})
             explainers.append(explainer)
+        self.recommended.explainers = [type(explainer) for explainer in explainers]
         return explainers
 
     def _load_default_metrics(self, model):

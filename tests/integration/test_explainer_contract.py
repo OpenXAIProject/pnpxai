@@ -10,6 +10,7 @@ import pytest
 import torch
 
 from pnpxai.explainers import (
+    AE,
     GradCam,
     Gradient,
     GradientXInput,
@@ -24,10 +25,14 @@ from pnpxai.explainers import (
     LRPUniformEpsilon,
     RAP,
     SmoothGrad,
+    UCAG,
     VarGrad,
 )
-from pnpxai.explainers.errors import NoCamTargetLayerAndNotTraceableError
-from tests.toy_models import SmallCNN, linear_classifier, n_hooks, quadrant_images
+from pnpxai.explainers.errors import (
+    ModelNotTraceableError,
+    NoCamTargetLayerAndNotTraceableError,
+)
+from tests.toy_models import CheckingCNN, SmallCNN, linear_classifier, n_hooks, quadrant_images
 
 # The explainers that the recommender offers for a convolutional image model.
 CNN_EXPLAINERS = (
@@ -43,6 +48,8 @@ CNN_EXPLAINERS = (
     LRPEpsilonGammaBox,
     LRPEpsilonAlpha2Beta1,
     RAP,
+    AE,
+    UCAG,
     KernelShap,
     Lime,
 )
@@ -62,6 +69,7 @@ TUNED = {
     LRPEpsilonAlpha2Beta1: {"epsilon": 0.5},
     KernelShap: {"n_samples": 10},
     Lime: {"n_samples": 10},
+    UCAG: {"num_units": 3},
 }
 
 
@@ -90,8 +98,8 @@ class TestEveryExplainer:
     def test_returns_one_finite_map_per_input(self, explainer_type, model, images, targets):
         attributions = explainer_type(model).attribute(images, targets)
 
-        # Grad-CAM gives one channel; the others attribute every input channel.
-        channels = 1 if explainer_type is GradCam else 3
+        # Grad-CAM and UCAG give one channel; the others attribute every input channel.
+        channels = 1 if explainer_type in (GradCam, UCAG) else 3
         assert attributions.shape == (4, channels, 16, 16)
         assert attributions.is_floating_point() and attributions.isfinite().all()
         assert attributions.device == images.device
@@ -203,6 +211,24 @@ class TestCamTargetLayer:
 
         with pytest.raises(NoCamTargetLayerAndNotTraceableError):
             explainer_type(flat_model).attribute(inputs, targets)
+
+
+@pytest.mark.parametrize("explainer_type", [GradCam, GuidedGradCam, UCAG], ids=name_of)
+def test_a_model_that_cannot_be_traced_is_told_to_set_the_layer(explainer_type, images, targets):
+    model = CheckingCNN().eval()
+    explainer = explainer_type(model)
+
+    with pytest.raises(NoCamTargetLayerAndNotTraceableError, match="set_target_layer"):
+        explainer.attribute(images, targets)
+
+    attributions = explainer.set_target_layer(model.relu2).attribute(images, targets)
+    assert attributions.shape[0] == len(images) and attributions.isfinite().all()
+
+
+@pytest.mark.parametrize("explainer_type", [AE, RAP], ids=name_of)
+def test_a_model_that_cannot_be_traced_is_named_as_the_problem(explainer_type):
+    with pytest.raises(ModelNotTraceableError, match=f"{name_of(explainer_type)} propagates"):
+        explainer_type(CheckingCNN().eval())
 
 
 @pytest.mark.parametrize("explainer_type", sorted(TUNED, key=name_of), ids=name_of)

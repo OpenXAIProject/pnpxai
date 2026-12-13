@@ -17,22 +17,13 @@ from pnpxai.evaluator.optimizer.types import OptimizationOutput
 from pnpxai.explainers.utils.baselines import ZeroBaselineFunction
 from pnpxai.explainers.utils.feature_masks import Felzenszwalb
 from pnpxai.explainers.utils.postprocess import Identity, PostProcessor, SumAbs
-from tests.toy_models import SmallCNN, TinyViT, labelled_loader, quadrant_images
+from tests.toy_models import CheckingCNN, SmallCNN, TinyViT, labelled_loader, quadrant_images
 
 RECOMMENDED_FOR_CNN = [
     "AE", "GradCam", "Gradient", "GradientXInput", "GuidedGradCam", "IntegratedGradients",
     "KernelShap", "LRPEpsilonAlpha2Beta1", "LRPEpsilonGammaBox", "LRPEpsilonPlus",
     "LRPUniformEpsilon", "Lime", "RAP", "SmoothGrad", "UCAG", "VarGrad",
 ]
-# UCAG enlarges the crops it explains, and SmallCNN accepts one input size only.
-KNOWN_DEFECTS = {
-    "UCAG": pytest.mark.xfail(
-        strict=True,
-        raises=RuntimeError,
-        reason="Known defect: UCAG is recommended for every CNN, but it enlarges its "
-        "crops, and a model with a linear layer of fixed width rejects their size.",
-    ),
-}
 # LIME and KernelSHAP fit a surrogate on random samples; on a tiny model a
 # map can come out flat, which leaves correlation-based scores undefined.
 SAMPLING_BASED = ("KernelShap", "Lime")
@@ -125,11 +116,49 @@ class TestSetup:
         assert abpc.channel_dim == 1
 
 
+# LRP says that it could not trace the model and goes on without the trace.
+@pytest.mark.filterwarnings("ignore:Your model cannot be traced:UserWarning")
+class TestModelThatCannotBeTraced:
+    """The recommendation follows from the types of the layers. AE and RAP
+    also need a model that ``torch.fx`` can trace. With a model that it cannot
+    trace they are left out, and the experiment works with the rest.
+    """
+
+    @pytest.fixture
+    def experiment(self, loader):
+        torch.manual_seed(0)
+        with pytest.warns(UserWarning, match="left out"):
+            return build_experiment(CheckingCNN().eval(), loader)
+
+    def test_the_explainers_that_cannot_be_set_up_are_named(self, loader):
+        with pytest.warns(UserWarning, match="left out") as warned:
+            build_experiment(CheckingCNN().eval(), loader)
+
+        messages = [str(warning.message) for warning in warned]
+        left_out = sorted(m.split()[0] for m in messages if "left out" in m)
+        assert left_out == ["AE", "RAP"]
+        assert all("cannot be traced" in m for m in messages if "left out" in m)
+
+    def test_they_are_left_out_of_the_experiment_and_of_the_recommendation(self, experiment):
+        names = [type(explainer).__name__ for explainer in experiment.manager.explainers]
+
+        assert names == [name for name in RECOMMENDED_FOR_CNN if name not in ("AE", "RAP")]
+        assert [explainer.__name__ for explainer in experiment.recommended.explainers] == names
+
+    @pytest.mark.parametrize("name", ["Gradient", "IntegratedGradients", "LRPEpsilonPlus"])
+    def test_the_other_explainers_explain_and_evaluate(self, experiment, name):
+        pooled = postprocessor_id(experiment, SumAbs, Identity)
+        metric = metric_id(experiment, Complexity)
+
+        result = experiment.run_batch(explainer_id(experiment, name), pooled, metric, DATA_IDS)
+
+        assert result["explanation"].shape[0] == len(DATA_IDS)
+        assert result["explanation"].isfinite().all()
+        assert result["evaluation"].isfinite().all()
+
+
 class TestExplainAndEvaluate:
-    @pytest.mark.parametrize(
-        "name",
-        [pytest.param(name, marks=KNOWN_DEFECTS.get(name, ())) for name in RECOMMENDED_FOR_CNN],
-    )
+    @pytest.mark.parametrize("name", RECOMMENDED_FOR_CNN)
     def test_every_recommended_explainer_runs_with_every_metric(self, experiment, name):
         pooled = postprocessor_id(experiment, SumAbs, Identity)
 

@@ -1,4 +1,4 @@
-from typing import Optional, Sequence, Union, List, Tuple, Callable, Any, Dict, Literal
+from typing import Optional, Sequence, Union, List, Tuple, Callable, Any, Dict, Literal, cast
 
 from collections import defaultdict
 import threading
@@ -13,6 +13,7 @@ from captum._utils.gradient import (
     compute_gradients,
     apply_gradient_requirements,
     _extract_device_ids,
+    _neuron_gradients,
 )
 from zennit.attribution import Gradient as ZennitGradient
 from zennit.core import Composite, Hook
@@ -33,6 +34,16 @@ class Gradient(ZennitGradient):
         retain_graph=None,
     ) -> None:
         super().__init__(model, composite, attr_output, create_graph, retain_graph)
+
+    def __enter__(self):
+        try:
+            return super().__enter__()
+        except Exception:
+            # Nothing leaves a context that was not entered: the canonizers
+            # and hooks registered before the failure are removed here.
+            if self.composite is not None:
+                self.composite.remove()
+            raise
 
     def grad(self, forward_args, targets, additional_forward_args=None):
         self._process_forward_args_before_grad(forward_args)

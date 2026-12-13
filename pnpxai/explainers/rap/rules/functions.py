@@ -20,6 +20,22 @@ class LeakyReLU(RelProp):
     pass
 
 
+class ReLU6(RelProp):
+    pass
+
+
+class SiLU(RelProp):
+    pass
+
+
+class Hardswish(RelProp):
+    pass
+
+
+class ELU(RelProp):
+    pass
+
+
 class SoftMax(RelProp):
     def relprop(
         self,

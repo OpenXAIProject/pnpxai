@@ -28,7 +28,9 @@ class TestRobustness:
             # TODO: memory issues of RAP on gpu
             if (
                 is_gpu_available
-                and issubclass(explainer_type, (RAP, *ATTENTION_SPECIFIC_EXPLAINERS))
+                and issubclass(explainer_type, RAP)
+                # a ResNet has no attention to explain
+                or issubclass(explainer_type, tuple(ATTENTION_SPECIFIC_EXPLAINERS))
                 or issubclass(explainer_type, Gfgp)
                 # MadXai explains 1-channel brain MRI with its own diffusion model,
                 # not an ImageNet classifier; see docs/_cards/mad_xai.md

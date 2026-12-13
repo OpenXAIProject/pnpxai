@@ -132,7 +132,7 @@ AutoExplanation recommends UCAG for ResNet50. Like Grad-CAM, UCAG is recommended
 ## 9. Limitations and failure modes
 
 - Input must be one floating-point NCHW image tensor. Additional forward arguments raise `ValueError: UCAG does not support additional forward arguments`, and `torch.inference_mode` raises `RuntimeError: UCAG requires autograd; disable torch.inference_mode`.
-- The classifier must accept the enlarged crops (322 × 322 for a 224 × 224 input with the defaults) and return `(batch, classes)` logits. Models with input-size constraints, such as torchvision's MaxViT, fail on the enlarged crops.
+- The classifier must return `(batch, classes)` logits. With the defaults, a 224 × 224 input gives enlarged crops of 322 × 322. A classifier that accepts one input size only, such as a CNN with a linear layer after a flatten, gets crops enlarged to the input size instead, and UCAG warns that `alpha` is not applied as given.
 - `crop_size` is defined for a 224-pixel input and scales with the input size. Crops that do not fit raise `ValueError: Crop and enlarged crop dimensions must be positive and fit the input`.
 - Each image needs `num_units²` forward and backward passes at the enlarged size: 36 passes of 322 × 322 crops with the defaults. Memory grows with `limit_batch_size`.
 - `layer=None` searches the model graph with `find_cam_target_layer`, which can take very long on transformer graphs. For models other than plain CNNs, pass `layer` explicitly.
